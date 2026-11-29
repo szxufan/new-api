@@ -219,6 +219,18 @@ func InitDB() (err error) {
 func InitLogDB() (err error) {
 	if os.Getenv("LOG_SQL_DSN") == "" {
 		LOG_DB = DB
+		// 日志库与主库同引擎：LogSqlType 只在 chooseDB(isLog=true) 中赋值，
+		// 本回退路径不会执行到，会保持默认的 sqlite；这里按主库方言标志修正，
+		// 否则按 LogSqlType 分支生成的 SQL（如 JSON 提取表达式）会被发到错误引擎上
+		//（例如 PostgreSQL 报 function json_valid(text) does not exist）。
+		switch {
+		case common.UsingPostgreSQL:
+			common.LogSqlType = common.DatabaseTypePostgreSQL
+		case common.UsingMySQL:
+			common.LogSqlType = common.DatabaseTypeMySQL
+		default:
+			common.LogSqlType = common.DatabaseTypeSQLite
+		}
 		return
 	}
 	db, err := chooseDB("LOG_SQL_DSN", true)
