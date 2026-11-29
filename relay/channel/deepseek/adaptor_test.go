@@ -167,11 +167,24 @@ func TestConvertASRRequest_UnsupportedFileExtension(t *testing.T) {
 	assert.Contains(t, err.Error(), "16bit PCM WAV and Ogg Opus")
 }
 
-func TestConvertASRRequest_UnsupportedResponseFormat(t *testing.T) {
-	c := buildMultipartRequest(t, "audio.wav", []byte("RIFF"))
-	_, err := convertASRRequest(c, dto.AudioRequest{ResponseFormat: "verbose_json"})
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "only json")
+func TestConvertASRRequest_ResponseFormatNormalized(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		format   string
+		expected string
+	}{
+		{name: "verbose_json", format: "verbose_json", expected: "verbose_json"},
+		{name: "case and spaces", format: " TEXT ", expected: "text"},
+		{name: "empty defaults to json", format: "", expected: "json"},
+		{name: "unknown format kept for response-side fallback", format: "srt", expected: "srt"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := buildMultipartRequest(t, "audio.wav", []byte("RIFF"))
+			_, err := convertASRRequest(c, dto.AudioRequest{ResponseFormat: tc.format})
+			require.NoError(t, err)
+			assert.Equal(t, tc.expected, c.GetString(contextKeyASRResponseFormat))
+		})
+	}
 }
 
 func TestConvertASRRequest_MissingFile(t *testing.T) {
@@ -356,6 +369,35 @@ func TestHandleDeepSeekASRResponse_WithDuration(t *testing.T) {
 	assert.Equal(t, 1000, usage.PromptTokensDetails.AudioTokens)
 	assert.Equal(t, 0, usage.CompletionTokens)
 	assert.Equal(t, 1000, usage.TotalTokens)
+}
+
+func TestHandleDeepSeekASRResponse_VerboseJSON(t *testing.T) {
+	c, w := newAudioResponseContext(t, "/v1/audio/transcriptions")
+	c.Set(contextKeyASRResponseFormat, "verbose_json")
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{},
+		Body:       io.NopCloser(strings.NewReader(`{"request_id":"req-1","text":"你好","duration_ms":1500}`)),
+	}
+
+	_, apiErr := handleDeepSeekASRResponse(c, resp, &relaycommon.RelayInfo{})
+	require.Nil(t, apiErr)
+	assert.JSONEq(t, `{"task":"transcribe","duration":1.5,"text":"你好"}`, w.Body.String())
+}
+
+func TestHandleDeepSeekASRResponse_Text(t *testing.T) {
+	c, w := newAudioResponseContext(t, "/v1/audio/transcriptions")
+	c.Set(contextKeyASRResponseFormat, "text")
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{},
+		Body:       io.NopCloser(strings.NewReader(`{"request_id":"req-1","text":"你好","duration_ms":1500}`)),
+	}
+
+	_, apiErr := handleDeepSeekASRResponse(c, resp, &relaycommon.RelayInfo{})
+	require.Nil(t, apiErr)
+	assert.Equal(t, "你好", w.Body.String())
+	assert.Equal(t, "text/plain; charset=utf-8", w.Header().Get("Content-Type"))
 }
 
 func TestHandleDeepSeekASRResponse_DurationFallback(t *testing.T) {

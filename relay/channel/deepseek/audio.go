@@ -24,6 +24,9 @@ import (
 // contextKeyTTSFormat 保存本次 TTS 请求的目标音频格式，供 DoResponse 设置 Content-Type
 const contextKeyTTSFormat = "deepseek_tts_format"
 
+// contextKeyASRResponseFormat 保存客户端请求的 response_format，供 DoResponse 决定输出形状
+const contextKeyASRResponseFormat = "deepseek_asr_response_format"
+
 // deepSeekTTSRequest 对应 DeepSeek POST /v1/tools/tts 的请求体
 type deepSeekTTSRequest struct {
 	Text           string `json:"text"`
@@ -105,9 +108,14 @@ var allowedASRExtensions = map[string]bool{
 }
 
 func convertASRRequest(c *gin.Context, request dto.AudioRequest) (io.Reader, error) {
-	if request.ResponseFormat != "" && request.ResponseFormat != "json" {
-		return nil, fmt.Errorf("response_format %q is not supported by DeepSeek ASR, only json is available", request.ResponseFormat)
+	// DeepSeek /v1/tools/asr 不接收 response_format，上游固定返回 json。
+	// 客户端传入的 format 归一化后记入上下文，由响应阶段降级输出，
+	// 不能因为 verbose_json 等 OpenAI 支持的格式而直接拒绝整个请求。
+	responseFormat := strings.ToLower(strings.TrimSpace(request.ResponseFormat))
+	if responseFormat == "" {
+		responseFormat = "json"
 	}
+	c.Set(contextKeyASRResponseFormat, responseFormat)
 
 	formData, err := common.ParseMultipartFormReusable(c)
 	if err != nil {
@@ -240,8 +248,22 @@ func handleDeepSeekASRResponse(c *gin.Context, resp *http.Response, info *relayc
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
 
-	c.Header("Content-Type", "application/json")
-	c.JSON(http.StatusOK, gin.H{"text": asrResponse.Text})
+	// 上游只给出 text / duration_ms，按客户端的 response_format 降级输出：
+	// text 返回纯文本，verbose_json 补齐可提供的字段，其余（含 srt/vtt）统一回退为 json。
+	switch c.GetString(contextKeyASRResponseFormat) {
+	case "text":
+		c.Data(http.StatusOK, "text/plain; charset=utf-8", []byte(asrResponse.Text))
+	case "verbose_json":
+		c.Header("Content-Type", "application/json")
+		c.JSON(http.StatusOK, dto.WhisperVerboseJSONResponse{
+			Task:     "transcribe",
+			Duration: float64(asrResponse.DurationMs) / 1000.0,
+			Text:     asrResponse.Text,
+		})
+	default:
+		c.Header("Content-Type", "application/json")
+		c.JSON(http.StatusOK, dto.AudioResponse{Text: asrResponse.Text})
+	}
 
 	return buildASRUsage(&asrResponse, info), nil
 }
