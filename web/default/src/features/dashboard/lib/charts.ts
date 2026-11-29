@@ -20,13 +20,13 @@ import { dataScheme as vchartDefaultDataScheme } from '@visactor/vchart/esm/them
 import { getCurrencyDisplay } from '@/lib/currency'
 import { formatChartTime, type TimeGranularity } from '@/lib/time'
 import { MAX_CHART_TREND_POINTS } from '@/features/dashboard/constants'
-import { SERIES_LEGEND_ID } from './legend-selection'
 import type {
   QuotaDataItem,
   ChannelQuotaDataItem,
   ProcessedChartData,
   ProcessedUserChartData,
 } from '@/features/dashboard/types'
+import { SERIES_LEGEND_ID } from './legend-selection'
 
 /**
  * 生成「可隔离 + 可叠加多选」图例配置。
@@ -834,6 +834,136 @@ export function processChartData(
     })(),
     totalQuotaDisplay: formatQuotaTotal(totalQuotaRaw),
     totalCountDisplay: formatInt(totalTimes),
+  }
+}
+
+// ============================================================================
+// Cache hit rate（独立图表卡片）
+// ============================================================================
+
+export interface CacheHitRatePoint {
+  Time: string
+  Model: string
+  Rate: number // 0-100，保留一位小数
+  CacheTokens: number
+  PromptTokens: number
+}
+
+/**
+ * 按 时间 × 系列 聚合缓存命中率：命中率 = sum(cache_tokens) / sum(prompt_tokens)。
+ * 口径见 QuotaDataItem 注释：prompt_tokens 为后端归一化分母
+ * （OpenAI 语义 = 原始 prompt；Claude 语义 = input + cache_read）。
+ * prompt 累计为 0 的时间桶不产出数据点（与 0% 命中率区分）；
+ * 不做 fillTimePoints 补点，避免为无请求的时段捏造平线。
+ */
+export function buildCacheHitRateData(
+  data: QuotaDataItem[],
+  timeGranularity: TimeGranularity = 'day',
+  getSeriesName: SeriesNameGetter = defaultSeriesNameGetter
+): CacheHitRatePoint[] {
+  const buckets = new Map<
+    string,
+    Map<string, { cache: number; prompt: number }>
+  >()
+
+  data.forEach((item) => {
+    const timeKey = formatChartTime(Number(item.created_at), timeGranularity)
+    const series = getSeriesName(item)
+    const cache = Number(item.cache_tokens) || 0
+    const prompt = Number(item.prompt_tokens) || 0
+
+    if (!buckets.has(timeKey)) {
+      buckets.set(timeKey, new Map())
+    }
+    const seriesMap = buckets.get(timeKey)!
+    const existing = seriesMap.get(series) || { cache: 0, prompt: 0 }
+    seriesMap.set(series, {
+      cache: existing.cache + cache,
+      prompt: existing.prompt + prompt,
+    })
+  })
+
+  const points: CacheHitRatePoint[] = []
+  for (const [time, seriesMap] of buckets) {
+    for (const [series, stats] of seriesMap) {
+      if (stats.prompt <= 0) continue
+      points.push({
+        Time: time,
+        Model: series,
+        Rate: Number(((stats.cache / stats.prompt) * 100).toFixed(1)),
+        CacheTokens: stats.cache,
+        PromptTokens: stats.prompt,
+      })
+    }
+  }
+  points.sort(
+    (a, b) => a.Time.localeCompare(b.Time) || a.Model.localeCompare(b.Model)
+  )
+  return points
+}
+
+/**
+ * 缓存命中率折线图 spec：每个模型/渠道一条线，Y 轴 0–100%。
+ * 图例遵循多序列图约定（见 processChartData 注释）：makeSeriesLegend / selectMode: 'multiple'。
+ */
+export function buildCacheHitRateSpec(
+  data: QuotaDataItem[],
+  timeGranularity: TimeGranularity = 'day',
+  t?: TFunction,
+  themeKey?: string,
+  getSeriesName: SeriesNameGetter = defaultSeriesNameGetter
+): Record<string, unknown> {
+  const tt: TFunction = (key) => (t ? t(key) : key)
+  const points = buildCacheHitRateData(data, timeGranularity, getSeriesName)
+  const seriesDomain = Array.from(new Set(points.map((p) => p.Model)))
+  const formatRate = (raw: number) => `${Number(raw || 0).toFixed(1)}%`
+
+  return {
+    type: 'line',
+    data: [{ id: 'cacheHitRateData', values: points }],
+    xField: 'Time',
+    yField: 'Rate',
+    seriesField: 'Model',
+    legends: makeSeriesLegend(),
+    color: {
+      type: 'ordinal',
+      domain: seriesDomain,
+      range: getVChartDefaultColors(Math.max(seriesDomain.length, 1), themeKey),
+    },
+    title: {
+      visible: true,
+      text: tt('Cache Hit Rate'),
+    },
+    axes: [
+      {
+        orient: 'left',
+        min: 0,
+        max: 100,
+        label: {
+          formatter: (value: number) => `${value}%`,
+        },
+      },
+    ],
+    tooltip: {
+      mark: {
+        content: [
+          {
+            key: (datum: Record<string, unknown>) => datum?.Model,
+            value: (datum: Record<string, unknown>) =>
+              formatRate(Number(datum?.Rate) || 0),
+          },
+        ],
+      },
+    },
+    line: {
+      style: {
+        lineWidth: 2,
+        curveType: 'monotone',
+      },
+    },
+    point: { visible: false },
+    background: { fill: 'transparent' },
+    animation: true,
   }
 }
 

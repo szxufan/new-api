@@ -24,6 +24,22 @@ func insertRebuildLog(t *testing.T, userId int, username, modelName string, chan
 	}).Error)
 }
 
+func insertRebuildLogWithOther(t *testing.T, userId int, username, modelName string, channelId int, createdAt int64, quota, promptTokens, completionTokens int, other string) {
+	t.Helper()
+	require.NoError(t, LOG_DB.Create(&Log{
+		UserId:           userId,
+		Username:         username,
+		CreatedAt:        createdAt,
+		Type:             LogTypeConsume,
+		ModelName:        modelName,
+		Quota:            quota,
+		PromptTokens:     promptTokens,
+		CompletionTokens: completionTokens,
+		ChannelId:        channelId,
+		Other:            other,
+	}).Error)
+}
+
 func TestRebuildQuotaDataFromLogs(t *testing.T) {
 	truncateTables(t)
 	resetQuotaDataCache(t)
@@ -78,6 +94,72 @@ func TestRebuildQuotaDataFromLogs(t *testing.T) {
 	CacheQuotaDataLock.Lock()
 	assert.Len(t, CacheQuotaData, 0)
 	CacheQuotaDataLock.Unlock()
+}
+
+// 重建缓存口径：
+//   - OpenAI 语义：日志 prompt_tokens 已含缓存读 → 分母不调整；
+//   - Anthropic 语义（usage_semantic 标记）：日志 prompt_tokens 为纯 input → 分母加回 cache_read；
+//   - Legacy Claude 派生（无标记，凭 cache_creation_tokens_5m/1h 键识别）：同 anthropic 口径加回；
+//   - 缓存写取 cache_write_tokens，兜底 cache_creation_tokens；
+//   - other 为空串 / 非 JSON 文本的历史存量行不报错，缓存计 0。
+func TestRebuildQuotaDataCacheSemantics(t *testing.T) {
+	truncateTables(t)
+	resetQuotaDataCache(t)
+	require.NoError(t, DB.AutoMigrate(&QuotaData{}))
+
+	base := time.Date(2026, 11, 27, 10, 30, 0, 0, time.UTC).Unix()
+	hour := base / 3600 * 3600
+
+	// OpenAI 语义：分母不调整
+	insertRebuildLogWithOther(t, 1, "u1", "gpt-test", 1, hour, 100, 1000, 10,
+		`{"cache_tokens":300,"cache_ratio":0.5}`)
+	// Anthropic 语义：分母 = input + cache_read；缓存写取 cache_write_tokens
+	insertRebuildLogWithOther(t, 1, "u1", "claude-test", 1, hour, 100, 800, 10,
+		`{"cache_tokens":400,"cache_write_tokens":200,"usage_semantic":"anthropic"}`)
+	// Legacy Claude 派生（无 usage_semantic，凭 _5m 键识别）：分母加回缓存读；缓存写兜底 cache_creation_tokens
+	insertRebuildLogWithOther(t, 1, "u1", "claude-legacy", 1, hour, 100, 600, 10,
+		`{"cache_tokens":100,"cache_creation_tokens":150,"cache_creation_tokens_5m":50}`)
+	// other 为空串 / 非 JSON 文本：不得报错，缓存计 0
+	insertRebuildLogWithOther(t, 1, "u1", "no-cache", 1, hour, 100, 200, 10, "")
+	insertRebuildLogWithOther(t, 1, "u1", "bad-json", 1, hour, 100, 300, 10, "plain text")
+
+	rows, err := RebuildQuotaDataFromLogs()
+	require.NoError(t, err)
+	assert.EqualValues(t, 5, rows)
+
+	var quotaRows []QuotaData
+	require.NoError(t, DB.Table("quota_data").Find(&quotaRows).Error)
+	require.Len(t, quotaRows, 5)
+
+	byModel := make(map[string]QuotaData, len(quotaRows))
+	for _, row := range quotaRows {
+		byModel[row.ModelName] = row
+	}
+
+	openai := byModel["gpt-test"]
+	assert.Equal(t, 300, openai.CacheTokens)
+	assert.Equal(t, 0, openai.CacheCreationTokens)
+	assert.Equal(t, 1000, openai.PromptTokens) // 不加回
+
+	anthropic := byModel["claude-test"]
+	assert.Equal(t, 400, anthropic.CacheTokens)
+	assert.Equal(t, 200, anthropic.CacheCreationTokens)
+	assert.Equal(t, 1200, anthropic.PromptTokens) // 800 + 400
+
+	legacy := byModel["claude-legacy"]
+	assert.Equal(t, 100, legacy.CacheTokens)
+	assert.Equal(t, 150, legacy.CacheCreationTokens)
+	assert.Equal(t, 700, legacy.PromptTokens) // 600 + 100
+
+	noCache := byModel["no-cache"]
+	assert.Equal(t, 0, noCache.CacheTokens)
+	assert.Equal(t, 0, noCache.CacheCreationTokens)
+	assert.Equal(t, 200, noCache.PromptTokens)
+
+	badJson := byModel["bad-json"]
+	assert.Equal(t, 0, badJson.CacheTokens)
+	assert.Equal(t, 0, badJson.CacheCreationTokens)
+	assert.Equal(t, 300, badJson.PromptTokens)
 }
 
 func TestGetQuotaDataRebuildPreview(t *testing.T) {

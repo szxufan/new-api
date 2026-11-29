@@ -211,6 +211,12 @@ type RecordConsumeLogParams struct {
 	IsStream         bool                   `json:"is_stream"`
 	Group            string                 `json:"group"`
 	Other            map[string]interface{} `json:"other"`
+	// 缓存命中率维度（数据看板 quota_data 用）：缓存读/写 token；
+	// PromptTokensWithCache 为归一化后的命中率分母——OpenAI 语义下等于 PromptTokens（已含缓存读），
+	// Claude 语义（含 legacy 派生）下等于 input + cache_read（不含 cache_creation），由调用方归一化后传入。
+	CacheTokens           int `json:"cache_tokens"`
+	CacheCreationTokens   int `json:"cache_creation_tokens"`
+	PromptTokensWithCache int `json:"prompt_tokens_with_cache"`
 }
 
 func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams) {
@@ -261,7 +267,8 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 	}
 	if common.DataExportEnabled {
 		gopool.Go(func() {
-			LogQuotaData(userId, username, params.ModelName, params.ChannelId, params.Quota, common.GetTimestamp(), params.PromptTokens+params.CompletionTokens)
+			LogQuotaData(userId, username, params.ModelName, params.ChannelId, params.Quota, common.GetTimestamp(), params.PromptTokens+params.CompletionTokens,
+				params.CacheTokens, params.CacheCreationTokens, params.PromptTokensWithCache)
 		})
 	}
 }

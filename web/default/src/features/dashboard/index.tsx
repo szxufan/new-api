@@ -68,6 +68,12 @@ const LazyConsumptionDistributionChart = lazy(() =>
   }))
 )
 
+const LazyCacheHitRateChart = lazy(() =>
+  import('./components/models/cache-hit-rate-chart').then((m) => ({
+    default: m.CacheHitRateChart,
+  }))
+)
+
 const LazyPerformanceOverview = lazy(() =>
   import('./components/models/performance-overview').then((m) => ({
     default: m.PerformanceOverview,
@@ -95,6 +101,12 @@ const LazyChannelConsumptionDistributionChart = lazy(() =>
 const LazyChannelCharts = lazy(() =>
   import('./components/channels/channel-analytics').then((m) => ({
     default: m.ChannelCharts,
+  }))
+)
+
+const LazyChannelCacheHitRateChart = lazy(() =>
+  import('./components/channels/channel-analytics').then((m) => ({
+    default: m.ChannelCacheHitRateChart,
   }))
 )
 
@@ -378,6 +390,17 @@ export function Dashboard() {
               </FadeIn>
               <FadeIn delay={0.15}>
                 <Suspense fallback={<ModelChartsFallback />}>
+                  <LazyCacheHitRateChart
+                    data={modelData}
+                    loading={dataLoading}
+                    timeGranularity={
+                      modelFilters.time_granularity || DEFAULT_TIME_GRANULARITY
+                    }
+                  />
+                </Suspense>
+              </FadeIn>
+              <FadeIn delay={0.2}>
+                <Suspense fallback={<ModelChartsFallback />}>
                   <LazyModelCharts
                     // 偏好变更时通过 key 重置内部选中的图表 Tab
                     key={`models-${chartPreferences.modelAnalyticsChart}`}
@@ -426,6 +449,18 @@ export function Dashboard() {
                 </Suspense>
               </FadeIn>
               <FadeIn delay={0.1}>
+                <Suspense fallback={<ModelChartsFallback />}>
+                  <LazyChannelCacheHitRateChart
+                    data={channelData}
+                    loading={channelDataLoading}
+                    timeGranularity={
+                      channelFilters.time_granularity ||
+                      DEFAULT_TIME_GRANULARITY
+                    }
+                  />
+                </Suspense>
+              </FadeIn>
+              <FadeIn delay={0.15}>
                 <Suspense fallback={<ModelChartsFallback />}>
                   <LazyChannelCharts
                     key={`channels-${channelChartPreferences.modelAnalyticsChart}`}

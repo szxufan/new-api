@@ -25,6 +25,7 @@ import type {
   ModelAnalyticsChartTab,
   QuotaDataItem,
 } from '@/features/dashboard/types'
+import { CacheHitRateChart } from '../models/cache-hit-rate-chart'
 import { ConsumptionDistributionChart } from '../models/consumption-distribution-chart'
 import { LogStatCards } from '../models/log-stat-cards'
 import { ModelCharts } from '../models/model-charts'
@@ -65,6 +66,23 @@ export function ChannelConsumptionDistributionChart(
       loading={props.loading}
       timeGranularity={props.timeGranularity}
       defaultChartType={props.defaultChartType}
+      getSeriesName={getChannelSeriesName}
+    />
+  )
+}
+
+interface ChannelCacheHitRateChartProps {
+  data: QuotaDataItem[]
+  loading?: boolean
+  timeGranularity?: TimeGranularity
+}
+
+export function ChannelCacheHitRateChart(props: ChannelCacheHitRateChartProps) {
+  return (
+    <CacheHitRateChart
+      data={props.data}
+      loading={props.loading}
+      timeGranularity={props.timeGranularity}
       getSeriesName={getChannelSeriesName}
     />
   )

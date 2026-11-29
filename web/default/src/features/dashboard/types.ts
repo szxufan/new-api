@@ -31,6 +31,12 @@ export interface QuotaDataItem {
   token_used?: number
   count?: number
   quota?: number
+  // 缓存命中率维度：cache_tokens 缓存读（命中）、cache_creation_tokens 缓存写、
+  // prompt_tokens 归一化分母（OpenAI 语义 = 原始 prompt；Claude 语义 = input + cache_read），
+  // 命中率 = cache_tokens / prompt_tokens；历史行可能为 0/缺省
+  cache_tokens?: number
+  cache_creation_tokens?: number
+  prompt_tokens?: number
 }
 
 // 渠道调用分析数据：与 QuotaDataItem 同构（count/quota/token_used/created_at），

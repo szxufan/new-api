@@ -37,8 +37,10 @@ export {
   processUserChartData,
   processUserModelChartData,
   getChannelSeriesName,
+  buildCacheHitRateData,
+  buildCacheHitRateSpec,
 } from './charts'
-export type { SeriesNameGetter } from './charts'
+export type { SeriesNameGetter, CacheHitRatePoint } from './charts'
 export { safeDivide, calculateDashboardStats } from './stats'
 export { getPreviewText } from './text'
 export {

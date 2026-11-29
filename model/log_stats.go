@@ -8,13 +8,17 @@ import (
 // ChannelQuotaStat 渠道维度的小时级消耗统计，供数据看板“渠道调用分析”使用。
 // 数据来自 quota_data 预聚合表（created_at 已是小时桶起点），
 // 与模型看板同源同保留期，不受消费日志清理影响。
+// CacheTokens/CacheCreationTokens/PromptTokens 为缓存命中率维度，口径见 QuotaData 注释。
 type ChannelQuotaStat struct {
-	ChannelId   int    `json:"channel_id"`
-	ChannelName string `json:"channel_name" gorm:"-"`
-	CreatedAt   int64  `json:"created_at"`
-	Count       int64  `json:"count"`
-	Quota       int64  `json:"quota"`
-	TokenUsed   int64  `json:"token_used"`
+	ChannelId           int    `json:"channel_id"`
+	ChannelName         string `json:"channel_name" gorm:"-"`
+	CreatedAt           int64  `json:"created_at"`
+	Count               int64  `json:"count"`
+	Quota               int64  `json:"quota"`
+	TokenUsed           int64  `json:"token_used"`
+	CacheTokens         int64  `json:"cache_tokens"`
+	CacheCreationTokens int64  `json:"cache_creation_tokens"`
+	PromptTokens        int64  `json:"prompt_tokens"`
 }
 
 // GetChannelQuotaStats 按渠道 + 小时桶聚合 quota_data。
@@ -24,7 +28,8 @@ type ChannelQuotaStat struct {
 func GetChannelQuotaStats(startTime int64, endTime int64) ([]ChannelQuotaStat, error) {
 	var stats []ChannelQuotaStat
 	query := DB.Table("quota_data").
-		Select("channel_id, created_at, sum(count) as count, sum(quota) as quota, sum(token_used) as token_used").
+		Select("channel_id, created_at, sum(count) as count, sum(quota) as quota, sum(token_used) as token_used, " +
+			"sum(cache_tokens) as cache_tokens, sum(cache_creation_tokens) as cache_creation_tokens, sum(prompt_tokens) as prompt_tokens").
 		Group("channel_id, created_at").
 		Order("created_at ASC")
 	if startTime > 0 {

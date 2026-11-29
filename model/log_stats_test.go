@@ -127,9 +127,9 @@ func TestQuotaDataChannelAggregationOnSave(t *testing.T) {
 	base := time.Date(2026, 11, 27, 10, 30, 0, 0, time.UTC).Unix()
 	hour := base / 3600 * 3600
 
-	LogQuotaData(1, "u1", "gpt-test", 1, 100, base, 30)
-	LogQuotaData(1, "u1", "gpt-test", 1, 200, base+60, 15) // 同渠道同时段 → 合并
-	LogQuotaData(1, "u1", "gpt-test", 2, 500, base, 150)   // 不同渠道 → 独立行
+	LogQuotaData(1, "u1", "gpt-test", 1, 100, base, 30, 0, 0, 0)
+	LogQuotaData(1, "u1", "gpt-test", 1, 200, base+60, 15, 0, 0, 0) // 同渠道同时段 → 合并
+	LogQuotaData(1, "u1", "gpt-test", 2, 500, base, 150, 0, 0, 0)   // 不同渠道 → 独立行
 	SaveQuotaDataCache()
 
 	var rows []QuotaData
@@ -145,7 +145,7 @@ func TestQuotaDataChannelAggregationOnSave(t *testing.T) {
 	assert.Equal(t, 500, rows[1].Quota)
 
 	// 再次写入同渠道同时段，走 increaseQuotaData 累加而非新增行
-	LogQuotaData(1, "u1", "gpt-test", 1, 50, base, 5)
+	LogQuotaData(1, "u1", "gpt-test", 1, 50, base, 5, 0, 0, 0)
 	SaveQuotaDataCache()
 
 	require.NoError(t, DB.Table("quota_data").Order("channel_id").Find(&rows).Error)
@@ -162,4 +162,49 @@ func TestQuotaDataChannelAggregationOnSave(t *testing.T) {
 	assert.Equal(t, 4, modelRows[0].Count)
 	assert.Equal(t, 850, modelRows[0].Quota)
 	assert.Equal(t, 200, modelRows[0].TokenUsed)
+}
+
+// 写入链路缓存维度：同 key 合并累加缓存读/写与归一化分母，已落库后走 increaseQuotaData 的 SQL 累加；
+// 渠道统计 SUM 聚合回归。
+func TestQuotaDataCacheAggregationOnSave(t *testing.T) {
+	truncateTables(t)
+	resetQuotaDataCache(t)
+	require.NoError(t, DB.AutoMigrate(&QuotaData{}))
+
+	base := time.Date(2026, 11, 27, 10, 30, 0, 0, time.UTC).Unix()
+	hour := base / 3600 * 3600
+
+	// OpenAI 语义：分母 = 原始 prompt（已含缓存读）
+	LogQuotaData(1, "u1", "gpt-test", 1, 100, base, 30, 300, 0, 500)
+	// Claude 语义：分母 = input + cache_read；同渠道同时段 → 合并
+	LogQuotaData(1, "u1", "gpt-test", 1, 100, base+60, 20, 400, 200, 700)
+	SaveQuotaDataCache()
+
+	var rows []QuotaData
+	require.NoError(t, DB.Table("quota_data").Find(&rows).Error)
+	require.Len(t, rows, 1)
+	assert.Equal(t, 2, rows[0].Count)
+	assert.Equal(t, 50, rows[0].TokenUsed)
+	assert.Equal(t, 700, rows[0].CacheTokens)         // 300+400
+	assert.Equal(t, 200, rows[0].CacheCreationTokens) // 0+200
+	assert.Equal(t, 1200, rows[0].PromptTokens)       // 500+700
+
+	// 已落库后再写入同渠道同时段：走 increaseQuotaData 累加而非新增行
+	LogQuotaData(1, "u1", "gpt-test", 1, 50, base, 5, 100, 50, 150)
+	SaveQuotaDataCache()
+
+	require.NoError(t, DB.Table("quota_data").Find(&rows).Error)
+	require.Len(t, rows, 1)
+	assert.Equal(t, 3, rows[0].Count)
+	assert.Equal(t, 800, rows[0].CacheTokens)
+	assert.Equal(t, 250, rows[0].CacheCreationTokens)
+	assert.Equal(t, 1350, rows[0].PromptTokens)
+
+	// 渠道统计 SUM 回归
+	stats, err := GetChannelQuotaStats(hour, hour)
+	require.NoError(t, err)
+	require.Len(t, stats, 1)
+	assert.EqualValues(t, 800, stats[0].CacheTokens)
+	assert.EqualValues(t, 250, stats[0].CacheCreationTokens)
+	assert.EqualValues(t, 1350, stats[0].PromptTokens)
 }

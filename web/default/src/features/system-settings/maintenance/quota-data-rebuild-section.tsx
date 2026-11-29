@@ -107,7 +107,7 @@ export function QuotaDataRebuildSection() {
       <div className='rounded-lg border p-4 text-sm'>
         <p className='text-muted-foreground'>
           {t(
-            'Use this when historical data is missing channel information. The rebuild aggregates all consumption logs by user, model, channel and hour.'
+            'Use this when historical data is missing channel or cache hit rate information. The rebuild aggregates all consumption logs by user, model, channel and hour, and backfills cache read/write tokens and the normalized hit rate denominator from log details.'
           )}
         </p>
         <Button

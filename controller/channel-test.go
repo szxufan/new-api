@@ -624,18 +624,27 @@ func testChannel(channel *model.Channel, testUserID int, testModel string, endpo
 	milliseconds := tok.Sub(tik).Milliseconds()
 	consumedTime := float64(milliseconds) / 1000.0
 	other := buildTestLogOther(c, info, priceData, usage, tieredResult)
+	// 数据看板缓存命中率：与 PostTextConsumeQuota 同口径——OpenAI 语义日志 prompt 已含缓存读；
+	// Claude 语义（含最终上游请求格式为 Claude Messages）日志 prompt 为纯 input，分母需加回 cache_read
+	promptTokensWithCache := usage.PromptTokens
+	if usage.UsageSemantic == "anthropic" || info.GetFinalRequestRelayFormat() == types.RelayFormatClaude {
+		promptTokensWithCache += usage.PromptTokensDetails.CachedTokens
+	}
 	model.RecordConsumeLog(c, testUserID, model.RecordConsumeLogParams{
-		ChannelId:        channel.Id,
-		PromptTokens:     usage.PromptTokens,
-		CompletionTokens: usage.CompletionTokens,
-		ModelName:        info.OriginModelName,
-		TokenName:        "模型测试",
-		Quota:            quota,
-		Content:          "模型测试",
-		UseTimeSeconds:   int(consumedTime),
-		IsStream:         info.IsStream,
-		Group:            info.UsingGroup,
-		Other:            other,
+		ChannelId:             channel.Id,
+		PromptTokens:          usage.PromptTokens,
+		CompletionTokens:      usage.CompletionTokens,
+		ModelName:             info.OriginModelName,
+		TokenName:             "模型测试",
+		Quota:                 quota,
+		Content:               "模型测试",
+		UseTimeSeconds:        int(consumedTime),
+		IsStream:              info.IsStream,
+		Group:                 info.UsingGroup,
+		Other:                 other,
+		CacheTokens:           usage.PromptTokensDetails.CachedTokens,
+		CacheCreationTokens:   usage.PromptTokensDetails.CachedCreationTokens,
+		PromptTokensWithCache: promptTokensWithCache,
 	})
 	common.SysLog(fmt.Sprintf("testing channel #%d, response: \n%s", channel.Id, string(respBody)))
 	return testResult{
@@ -684,6 +693,11 @@ func settleTestQuota(info *relaycommon.RelayInfo, priceData types.PriceData, usa
 func buildTestLogOther(c *gin.Context, info *relaycommon.RelayInfo, priceData types.PriceData, usage *dto.Usage, tieredResult *billingexpr.TieredResult) map[string]interface{} {
 	other := service.GenerateTextOtherInfo(c, info, priceData.ModelRatio, priceData.GroupRatioInfo.GroupRatio, priceData.CompletionRatio,
 		usage.PromptTokensDetails.CachedTokens, priceData.CacheRatio, priceData.ModelPrice, priceData.GroupRatioInfo.GroupSpecialRatio)
+	// 与 PostTextConsumeQuota 保持一致：Claude 语义日志 prompt 为纯 input，
+	// 重建时需凭该标记把 cache_read 加回命中率分母。
+	if usage.UsageSemantic == "anthropic" || info.GetFinalRequestRelayFormat() == types.RelayFormatClaude {
+		other["usage_semantic"] = "anthropic"
+	}
 	if tieredResult != nil {
 		service.InjectTieredBillingInfo(other, info, tieredResult)
 	}

@@ -21,13 +21,15 @@ import type {
   QuotaDataItem,
   ChannelQuotaDataItem,
 } from '@/features/dashboard/types'
-import { SERIES_LEGEND_ID } from './legend-selection'
 import {
   processChartData,
   processUserChartData,
   processUserModelChartData,
   getChannelSeriesName,
+  buildCacheHitRateData,
+  buildCacheHitRateSpec,
 } from './charts'
+import { SERIES_LEGEND_ID } from './legend-selection'
 
 vi.mock('@visactor/vchart/esm/theme/color-scheme/builtin/default', () => ({
   dataScheme: [
@@ -622,5 +624,162 @@ describe('processChartData - channel dimension', () => {
     expect(result.spec_quota_pie.data[0].values).toEqual([])
     expect(result.spec_rank_bar.data[0].values).toEqual([])
     expect(result.totalCountDisplay).toBe('0')
+  })
+})
+
+describe('buildCacheHitRateData - cache hit rate aggregation', () => {
+  const T0 = 1700000000
+  const hourKey = (ts: number) => {
+    const d = new Date(ts * 1000)
+    const pad = (n: number) => String(n).padStart(2, '0')
+    return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:00`
+  }
+
+  it('should aggregate cache/prompt per time and series and compute rates', () => {
+    const data: QuotaDataItem[] = [
+      {
+        created_at: T0,
+        model_name: 'gpt',
+        cache_tokens: 300,
+        prompt_tokens: 1000,
+      },
+      // 同一小时同模型：合并为 400/1500 = 26.7%
+      {
+        created_at: T0 + 60,
+        model_name: 'gpt',
+        cache_tokens: 100,
+        prompt_tokens: 500,
+      },
+      {
+        created_at: T0,
+        model_name: 'claude',
+        cache_tokens: 500,
+        prompt_tokens: 1000,
+      },
+      // 下一小时独立数据点
+      {
+        created_at: T0 + 3600,
+        model_name: 'claude',
+        cache_tokens: 200,
+        prompt_tokens: 400,
+      },
+    ]
+
+    const points = buildCacheHitRateData(data, 'hour')
+
+    expect(points).toHaveLength(3)
+    expect(points[0]).toEqual({
+      Time: hourKey(T0),
+      Model: 'claude',
+      Rate: 50,
+      CacheTokens: 500,
+      PromptTokens: 1000,
+    })
+    expect(points[1]).toEqual({
+      Time: hourKey(T0),
+      Model: 'gpt',
+      Rate: 26.7,
+      CacheTokens: 400,
+      PromptTokens: 1500,
+    })
+    expect(points[2]).toEqual({
+      Time: hourKey(T0 + 3600),
+      Model: 'claude',
+      Rate: 50,
+      CacheTokens: 200,
+      PromptTokens: 400,
+    })
+  })
+
+  it('should skip time buckets with zero prompt denominator', () => {
+    const data: QuotaDataItem[] = [
+      {
+        created_at: T0,
+        model_name: 'no-prompt',
+        cache_tokens: 50,
+        prompt_tokens: 0,
+      },
+      {
+        created_at: T0,
+        model_name: 'gpt',
+        cache_tokens: 10,
+        prompt_tokens: 100,
+      },
+    ]
+
+    const points = buildCacheHitRateData(data, 'hour')
+
+    expect(points).toHaveLength(1)
+    expect(points[0].Model).toBe('gpt')
+    expect(points[0].Rate).toBe(10)
+  })
+
+  it('should key series by channel when channel getter is injected', () => {
+    const data: ChannelQuotaDataItem[] = [
+      {
+        created_at: T0,
+        channel_id: 1,
+        channel_name: 'openai',
+        cache_tokens: 100,
+        prompt_tokens: 400,
+      },
+      {
+        created_at: T0,
+        channel_id: 2,
+        channel_name: '',
+        cache_tokens: 50,
+        prompt_tokens: 200,
+      },
+    ]
+
+    const points = buildCacheHitRateData(data, 'hour', getChannelSeriesName)
+
+    expect(points).toHaveLength(2)
+    expect(points.map((p) => p.Model).sort()).toEqual(['#2', 'openai'])
+    expect(points.find((p) => p.Model === '#2')?.Rate).toBe(25)
+  })
+
+  it('should return no points for empty data', () => {
+    expect(buildCacheHitRateData([], 'hour')).toEqual([])
+  })
+})
+
+describe('buildCacheHitRateSpec - cache hit rate spec', () => {
+  const T0 = 1700000000
+
+  it('should build a line spec with rate y-axis and series dimension', () => {
+    const data: QuotaDataItem[] = [
+      {
+        created_at: T0,
+        model_name: 'gpt',
+        cache_tokens: 300,
+        prompt_tokens: 1000,
+      },
+      {
+        created_at: T0,
+        model_name: 'claude',
+        cache_tokens: 500,
+        prompt_tokens: 1000,
+      },
+    ]
+
+    const spec = buildCacheHitRateSpec(data, 'hour', mockT, 'default') as {
+      type: string
+      xField: string
+      yField: string
+      seriesField: string
+      data: { values: unknown[] }[]
+      axes: { min: number; max: number }[]
+      title: { text: string }
+    }
+
+    expect(spec.type).toBe('line')
+    expect(spec.xField).toBe('Time')
+    expect(spec.yField).toBe('Rate')
+    expect(spec.seriesField).toBe('Model')
+    expect(spec.data[0].values).toHaveLength(2)
+    expect(spec.axes[0].min).toBe(0)
+    expect(spec.axes[0].max).toBe(100)
+    expect(spec.title.text).toBe('Cache Hit Rate')
   })
 })

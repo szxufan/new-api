@@ -510,19 +510,31 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		other["channel_price_factors"] = channelPriceFactors.ToMap()
 	}
 
+	// 数据看板缓存命中率维度：缓存写取归一化总量；
+	// 命中率分母口径——OpenAI 语义日志 prompt 已含缓存读，直接使用；
+	// Claude 语义（含 legacy 派生）日志 prompt 为纯 input，需加回 cache_read（不含 cache_creation）。
+	cacheCreationTokens := cacheWriteTokensTotal(summary)
+	promptTokensWithCache := summary.PromptTokens
+	if summary.IsClaudeUsageSemantic || isLegacyClaudeDerivedOpenAIUsage(relayInfo, usage) {
+		promptTokensWithCache += summary.CacheTokens
+	}
+
 	model.RecordConsumeLog(ctx, relayInfo.UserId, model.RecordConsumeLogParams{
-		ChannelId:        relayInfo.ChannelId,
-		PromptTokens:     summary.PromptTokens,
-		CompletionTokens: summary.CompletionTokens,
-		ModelName:        logModel,
-		TokenName:        summary.TokenName,
-		Quota:            summary.Quota,
-		Content:          logContent,
-		TokenId:          relayInfo.TokenId,
-		UseTimeSeconds:   int(summary.UseTimeSeconds),
-		IsStream:         relayInfo.IsStream,
-		Group:            relayInfo.UsingGroup,
-		Other:            other,
+		ChannelId:             relayInfo.ChannelId,
+		PromptTokens:          summary.PromptTokens,
+		CompletionTokens:      summary.CompletionTokens,
+		ModelName:             logModel,
+		TokenName:             summary.TokenName,
+		Quota:                 summary.Quota,
+		Content:               logContent,
+		TokenId:               relayInfo.TokenId,
+		UseTimeSeconds:        int(summary.UseTimeSeconds),
+		IsStream:              relayInfo.IsStream,
+		Group:                 relayInfo.UsingGroup,
+		Other:                 other,
+		CacheTokens:           summary.CacheTokens,
+		CacheCreationTokens:   cacheCreationTokens,
+		PromptTokensWithCache: promptTokensWithCache,
 	})
 	gopool.Go(func() {
 		perfmetrics.RecordRelaySample(relayInfo, true, int64(summary.CompletionTokens))
