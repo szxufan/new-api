@@ -769,7 +769,14 @@ describe('buildCacheHitRateSpec - cache hit rate spec', () => {
       yField: string
       seriesField: string
       data: { values: unknown[] }[]
-      axes: { min: number; max: number }[]
+      axes: {
+        min: number
+        max: number
+        label: {
+          formatter?: unknown
+          formatMethod?: (value: number | string) => string
+        }
+      }[]
       title: { text: string }
     }
 
@@ -781,5 +788,13 @@ describe('buildCacheHitRateSpec - cache hit rate spec', () => {
     expect(spec.axes[0].min).toBe(0)
     expect(spec.axes[0].max).toBe(100)
     expect(spec.title.text).toBe('Cache Hit Rate')
+
+    // 轴标签回调必须用 formatMethod：VChart 的 formatter 只接受字符串模板，
+    // 传函数会在运行时被送进模板引擎执行 string.replace 而崩溃
+    // （TypeError: i.replace is not a function）
+    expect(spec.axes[0].label.formatter).toBeUndefined()
+    expect(typeof spec.axes[0].label.formatMethod).toBe('function')
+    expect(spec.axes[0].label.formatMethod?.(20)).toBe('20%')
+    expect(spec.axes[0].label.formatMethod?.(33.333333)).toBe('33.3%')
   })
 })

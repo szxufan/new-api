@@ -940,7 +940,11 @@ export function buildCacheHitRateSpec(
         min: 0,
         max: 100,
         label: {
-          formatter: (value: number) => `${value}%`,
+          // VChart 轴标签的 formatter 只接受字符串模板，传回调函数会被送进
+          // 模板引擎（FormatterPlugin）执行 string.replace 而崩溃，
+          // 回调格式化必须用 formatMethod（首个参数为刻度原始数值）
+          formatMethod: (value: number | string) =>
+            `${Math.round(Number(value) * 10) / 10}%`,
         },
       },
     ],
