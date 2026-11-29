@@ -172,10 +172,20 @@ func GetQuotaDataGroupByUserAndModel(startTime int64, endTime int64) (quotaData 
 // 从消费日志全量重建 quota_data（管理员手动触发的一次性运维操作）
 // ============================================================================
 
+// logDBDialect 返回 LOG_DB 实际使用的数据库方言（gorm Dialector 名，
+// 与 common.DatabaseType* 常量取值一致：postgres/mysql/sqlite）。
+// 发往 LOG_DB 的 SQL 方言以连接自身的 Dialector 为准，
+// 而非 common.LogSqlType / common.Using* 全局标志——这些标志反映主库引擎，
+// 且 LogSqlType 在 LOG_SQL_DSN 未设置（LOG_DB 复用主库）的回退路径上
+// 可能未按实际引擎赋值（见 InitLogDB 的同步修正；以 Dialector 为准可彻底免疫）。
+func logDBDialect() string {
+	return LOG_DB.Dialector.Name()
+}
+
 // quotaDataHourBucketExpr 将日志的 created_at 截断到小时桶。
-// 聚合在 LOG_DB 上执行，方言按 common.LogSqlType 选择（日志库可能与主库不同引擎）。
+// 聚合在 LOG_DB 上执行，方言按 LOG_DB 实际引擎选择（日志库可能与主库不同引擎）。
 func quotaDataHourBucketExpr() string {
-	if common.LogSqlType == common.DatabaseTypeMySQL {
+	if logDBDialect() == common.DatabaseTypeMySQL {
 		return "FLOOR(created_at / 3600) * 3600"
 	}
 	// SQLite/PostgreSQL 的整型除法天然截断
@@ -183,11 +193,11 @@ func quotaDataHourBucketExpr() string {
 }
 
 // quotaDataOtherNumExpr 从 logs.other（JSON 文本）提取数值字段的跨方言表达式。
-// 聚合在 LOG_DB 上执行，方言按 common.LogSqlType 选择；
+// 聚合在 LOG_DB 上执行，方言按 LOG_DB 实际引擎选择；
 // 历史存量行 other 可能为空串或非 JSON 文本，非法时返回 NULL（sum/coalesce 会忽略），
 // PostgreSQL 复用 log.go 的 pgJsonObjectExpr 前置校验，避免对非 JSON 文本执行 ::jsonb 报错。
 func quotaDataOtherNumExpr(path string) string {
-	switch common.LogSqlType {
+	switch logDBDialect() {
 	case common.DatabaseTypeMySQL:
 		return fmt.Sprintf("CASE WHEN JSON_VALID(logs.other) THEN CAST(JSON_EXTRACT(logs.other, '%s') AS UNSIGNED) ELSE NULL END", path)
 	case common.DatabaseTypePostgreSQL:
@@ -199,7 +209,7 @@ func quotaDataOtherNumExpr(path string) string {
 
 // quotaDataOtherStrExpr 从 logs.other 提取字符串字段的跨方言表达式（结果已去引号，非法 JSON 返回 NULL）。
 func quotaDataOtherStrExpr(path string) string {
-	switch common.LogSqlType {
+	switch logDBDialect() {
 	case common.DatabaseTypeMySQL:
 		return fmt.Sprintf("CASE WHEN JSON_VALID(logs.other) THEN JSON_UNQUOTE(JSON_EXTRACT(logs.other, '%s')) ELSE NULL END", path)
 	case common.DatabaseTypePostgreSQL:

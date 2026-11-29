@@ -395,13 +395,13 @@ func GetAllLogs(logType int, startTimestamp int64, endTimestamp int64, modelName
 		tx = tx.Where("logs."+logGroupCol+" = ?", group)
 	}
 	if retryCount > 0 {
-		// 重试次数存储在 other 字段的 JSON 中，按数据库类型选择提取语法。
+		// 重试次数存储在 other 字段的 JSON 中，按 LOG_DB 实际方言选择提取语法。
 		// MySQL/SQLite 的 JSON 提取函数对非法 JSON 返回 NULL（不报错），PostgreSQL 的 ::jsonb
 		// 转换会抛 22P02，需要先经 pgJsonObjectExpr 前置校验容错。
 		var retryCondition string
-		if common.UsingPostgreSQL {
+		if logDBDialect() == common.DatabaseTypePostgreSQL {
 			retryCondition = fmt.Sprintf("(%s ->> 'retry_count')::int > ?", pgJsonObjectExpr("logs.other"))
-		} else if common.UsingMySQL {
+		} else if logDBDialect() == common.DatabaseTypeMySQL {
 			retryCondition = "CAST(JSON_EXTRACT(logs.other, '$.retry_count') AS UNSIGNED) > ?"
 		} else { // SQLite
 			retryCondition = "CAST(json_extract(logs.other, '$.retry_count') AS INTEGER) > ?"
@@ -410,9 +410,9 @@ func GetAllLogs(logType int, startTimestamp int64, endTimestamp int64, modelName
 	}
 	if nodeName != "" {
 		var nodeCondition string
-		if common.UsingPostgreSQL {
+		if logDBDialect() == common.DatabaseTypePostgreSQL {
 			nodeCondition = fmt.Sprintf("(%s) -> 'admin_info' ->> 'node_name' = ?", pgJsonObjectExpr("logs.other"))
-		} else if common.UsingMySQL {
+		} else if logDBDialect() == common.DatabaseTypeMySQL {
 			nodeCondition = "JSON_UNQUOTE(JSON_EXTRACT(logs.other, '$.admin_info.node_name')) = ?"
 		} else { // SQLite
 			nodeCondition = "json_extract(logs.other, '$.admin_info.node_name') = ?"
@@ -636,13 +636,13 @@ func SumUsedQuota(logType int, startTimestamp int64, endTimestamp int64, modelNa
 		rpmTpmQuery = rpmTpmQuery.Where(logGroupCol+" = ?", group)
 	}
 	if retryCount > 0 {
-		// 重试次数存储在 other 字段的 JSON 中，按数据库类型选择提取语法。
+		// 重试次数存储在 other 字段的 JSON 中，按 LOG_DB 实际方言选择提取语法。
 		// MySQL/SQLite 的 JSON 提取函数对非法 JSON 返回 NULL（不报错），PostgreSQL 的 ::jsonb
 		// 转换会抛 22P02，需要先经 pgJsonObjectExpr 前置校验容错。
 		var retryCondition string
-		if common.UsingPostgreSQL {
+		if logDBDialect() == common.DatabaseTypePostgreSQL {
 			retryCondition = fmt.Sprintf("(%s ->> 'retry_count')::int > ?", pgJsonObjectExpr("other"))
-		} else if common.UsingMySQL {
+		} else if logDBDialect() == common.DatabaseTypeMySQL {
 			retryCondition = "CAST(JSON_EXTRACT(other, '$.retry_count') AS UNSIGNED) > ?"
 		} else { // SQLite
 			retryCondition = "CAST(json_extract(other, '$.retry_count') AS INTEGER) > ?"
