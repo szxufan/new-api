@@ -152,3 +152,12 @@ web/             — 前端主题容器
 - 所有前端开发工作只在 `web/default/` 中进行。
 - 不要为 classic 前端新增功能、修复 bug、更新依赖或同步任何更改。
 - 后端改动（API、数据结构等）不需要保证 classic 前端兼容。
+
+### 规则 9：分支流程 — dev 必须领先于 main
+
+`dev` 是唯一的工作分支，所有提交只落在 `dev`；`main` 仅通过合并 `dev` 跟进。**任何时刻 `dev` 都不得落后于 `main`**（领先或持平）。
+
+- 所有开发提交（包括 bug 修复）都在 `dev` 上进行，禁止直接在 `main` 上提交。
+- 推送顺序：先推送 `dev`，再合并到 `main` 并推送（通常是 fast-forward）。
+- 若发现 `main` 领先于 `dev`（例如误在 `main` 上提交了修复），必须先把 `dev` 追平再继续：无分叉时 `git checkout dev && git merge --ff-only main`；有分叉时先合并/变基解决，不允许保持 `main` 领先的状态去构建或继续开发。
+- **原因**：部署从 `dev` 构建。`main` 领先 `dev` 时，构建产物会缺失最新修复——已在 PostgreSQL 重建报错 `function json_valid(text) does not exist` 问题上实际发生过（修复提交落在 `main` 而 `dev` 未跟进，从 `dev` 构建的部署反复报已修复的错误）。
