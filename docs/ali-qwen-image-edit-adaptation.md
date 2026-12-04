@@ -108,8 +108,9 @@ I2I 场景要求 DashScope 请求体的 `input.messages[0].content` 中包含 **
 `ConvertImageRequest` 会执行 `c.Set("response_format", request.ResponseFormat)`，
 `aliImageHandler` 在响应阶段读取该值：
 
-- `b64_json`：`ChoicesToOpenAIImageDate` 通过 `service.GetImageFromUrl` 下载 DashScope 返回的图片
-  URL（有效期 24 小时）并转换为 base64 填入 `data[].b64_json`。
+- `b64_json`：`ChoicesToOpenAIImageDate` / `ResultToOpenAIImageDate` 通过渠道代理客户端
+  （`service.GetHttpClientWithProxy`）下载 DashScope 返回的图片 URL（有效期 24 小时）并转换为
+  base64 填入 `data[].b64_json`；下载失败时保留 `data[].url`，不会丢弃图片。
 - 其他值：仅返回 `data[].url`。
 
 ### 3.6 参数映射

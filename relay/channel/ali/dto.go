@@ -1,6 +1,7 @@
 package ali
 
 import (
+	"net/http"
 	"strings"
 
 	"github.com/QuantumNous/new-api/dto"
@@ -100,7 +101,7 @@ type AliOutput struct {
 	} `json:"choices,omitempty"`
 }
 
-func (o *AliOutput) ChoicesToOpenAIImageDate(c *gin.Context, responseFormat string) []dto.ImageData {
+func (o *AliOutput) ChoicesToOpenAIImageDate(c *gin.Context, responseFormat string, client *http.Client) []dto.ImageData {
 	var imageData []dto.ImageData
 	if len(o.Choices) > 0 {
 		for _, choice := range o.Choices {
@@ -110,12 +111,13 @@ func (o *AliOutput) ChoicesToOpenAIImageDate(c *gin.Context, responseFormat stri
 					if strings.HasPrefix(content.Image, "http") {
 						var b64Json string
 						if responseFormat == "b64_json" {
-							_, b64, err := service.GetImageFromUrl(content.Image)
+							_, b64, err := service.GetImageFromUrlWithClient(client, content.Image)
 							if err != nil {
+								// 下载失败时保留原始 URL，避免整张图片被丢弃
 								logger.LogError(c, "get_image_data_failed: "+err.Error())
-								continue
+							} else {
+								b64Json = b64
 							}
-							b64Json = b64
 						}
 						data.Url = content.Image
 						data.B64Json = b64Json
@@ -133,17 +135,19 @@ func (o *AliOutput) ChoicesToOpenAIImageDate(c *gin.Context, responseFormat stri
 	return imageData
 }
 
-func (o *AliOutput) ResultToOpenAIImageDate(c *gin.Context, responseFormat string) []dto.ImageData {
+func (o *AliOutput) ResultToOpenAIImageDate(c *gin.Context, responseFormat string, client *http.Client) []dto.ImageData {
 	var imageData []dto.ImageData
 	for _, data := range o.Results {
 		var b64Json string
 		if responseFormat == "b64_json" {
-			_, b64, err := service.GetImageFromUrl(data.Url)
-			if err != nil {
+			if data.Url == "" {
+				b64Json = data.B64Image
+			} else if _, b64, err := service.GetImageFromUrlWithClient(client, data.Url); err != nil {
+				// 下载失败时保留原始 URL，避免整张图片被丢弃
 				logger.LogError(c, "get_image_data_failed: "+err.Error())
-				continue
+			} else {
+				b64Json = b64
 			}
-			b64Json = b64
 		} else {
 			b64Json = data.B64Image
 		}

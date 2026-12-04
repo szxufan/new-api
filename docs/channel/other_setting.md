@@ -8,7 +8,9 @@
 
 2. proxy
     - 用于配置网络代理
-    - 类型为字符串，填写代理地址（例如 socks5 协议的代理地址）
+    - 类型为字符串，填写代理地址（例如 `socks5://`、`socks5h://`、`http://`、`https://`）
+    - 代理范围：上游 API 请求，以及上游返回资源的回源下载（如图片转 `b64_json`、TTS 音频、视频/图片代理）；使用 `socks5` 时目标域名由代理解析
+    - 不代理用户请求中自带的第三方 URL 下载（如 `file`、`image_url` 输入），这类下载使用默认客户端或 Worker
 
 3. thinking_to_content
    - 用于标识是否将思考内容`reasoning_content`转换为`<think>`标签拼接到内容中返回

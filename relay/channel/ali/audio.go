@@ -396,7 +396,12 @@ func aliTTSHandler(c *gin.Context, resp *http.Response, info *relaycommon.RelayI
 		if err != nil {
 			return nil, types.NewOpenAIError(err, types.ErrorCodeDoRequestFailed, http.StatusInternalServerError)
 		}
-		audioResp, err := http.DefaultClient.Do(download)
+		// 上游返回的音频地址回源下载需要跟随渠道代理，与主请求保持一致
+		client, err := service.GetHttpClientWithProxy(info.ChannelSetting.Proxy)
+		if err != nil {
+			return nil, types.NewOpenAIError(fmt.Errorf("create audio download client failed: %w", err), types.ErrorCodeDoRequestFailed, http.StatusInternalServerError)
+		}
+		audioResp, err := client.Do(download)
 		if err != nil {
 			return nil, types.NewOpenAIError(fmt.Errorf("failed to download ali tts audio: %w", err), types.ErrorCodeDoRequestFailed, http.StatusBadGateway)
 		}

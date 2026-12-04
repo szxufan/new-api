@@ -65,9 +65,10 @@ func DecodeBase64FileData(base64String string) (string, string, error) {
 	return mimeType, base64String, nil
 }
 
-// GetImageFromUrl 获取图片的类型和base64编码的数据
-func GetImageFromUrl(url string) (mimeType string, data string, err error) {
-	resp, err := DoDownloadRequest(url)
+// GetImageFromUrlWithClient 获取图片的类型和base64编码的数据，使用指定客户端下载；
+// client 为 nil 时使用默认客户端。上游返回的图片需要跟随渠道代理下载时应传入代理客户端。
+func GetImageFromUrlWithClient(client *http.Client, url string) (mimeType string, data string, err error) {
+	resp, err := DoDownloadRequestWithClient(client, url)
 	if err != nil {
 		return "", "", fmt.Errorf("failed to download image: %w", err)
 	}

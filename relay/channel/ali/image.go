@@ -334,10 +334,17 @@ func responseAli2OpenAIImage(c *gin.Context, response *AliResponse, originBody [
 		Created: info.StartTime.Unix(),
 	}
 
+	// 上游返回的图片地址回源下载需要跟随渠道代理，与主请求保持一致
+	client, err := service.GetHttpClientWithProxy(info.ChannelSetting.Proxy)
+	if err != nil {
+		logger.LogError(c, "get image download client failed: "+err.Error())
+		client = nil
+	}
+
 	if len(response.Output.Results) > 0 {
-		imageResponse.Data = response.Output.ResultToOpenAIImageDate(c, responseFormat)
+		imageResponse.Data = response.Output.ResultToOpenAIImageDate(c, responseFormat, client)
 	} else if len(response.Output.Choices) > 0 {
-		imageResponse.Data = response.Output.ChoicesToOpenAIImageDate(c, responseFormat)
+		imageResponse.Data = response.Output.ChoicesToOpenAIImageDate(c, responseFormat, client)
 	}
 
 	imageResponse.Metadata = originBody

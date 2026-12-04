@@ -52,6 +52,7 @@ type openAIImagePayload struct {
 
 type openAIImageData struct {
 	B64Json string `json:"b64_json"`
+	Url     string `json:"url,omitempty"`
 }
 
 func zhipu4vImageHandler(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (*dto.Usage, *types.NewAPIError) {
@@ -80,14 +81,16 @@ func zhipu4vImageHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 	} else {
 		payload.Created = info.StartTime.Unix()
 	}
+	// 上游返回的图片地址回源下载需要跟随渠道代理，与主请求保持一致
+	client, clientErr := service.GetHttpClientWithProxy(info.ChannelSetting.Proxy)
+	if clientErr != nil {
+		logger.LogError(c, "zhipu_image_client_failed: "+clientErr.Error())
+		client = nil
+	}
 	for _, data := range zhipuResp.Data {
 		url := data.Url
 		if url == "" {
 			url = data.ImageUrl
-		}
-		if url == "" {
-			logger.LogWarn(c, "zhipu_image_missing_url")
-			continue
 		}
 
 		var b64 string
@@ -96,13 +99,18 @@ func zhipu4vImageHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 			b64 = data.B64Json
 		case data.B64Image != "":
 			b64 = data.B64Image
-		default:
-			_, downloaded, err := service.GetImageFromUrl(url)
+		case url != "":
+			_, downloaded, err := service.GetImageFromUrlWithClient(client, url)
 			if err != nil {
+				// 下载失败时降级返回原始 URL，避免整张图片被丢弃
 				logger.LogError(c, "zhipu_image_get_b64_failed: "+err.Error())
+				payload.Data = append(payload.Data, openAIImageData{Url: url})
 				continue
 			}
 			b64 = downloaded
+		default:
+			logger.LogWarn(c, "zhipu_image_missing_url")
+			continue
 		}
 
 		if b64 == "" {

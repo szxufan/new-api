@@ -50,6 +50,13 @@ func DoWorkerRequest(req *WorkerRequest) (*http.Response, error) {
 }
 
 func DoDownloadRequest(originUrl string, reason ...string) (resp *http.Response, err error) {
+	return DoDownloadRequestWithClient(nil, originUrl, reason...)
+}
+
+// DoDownloadRequestWithClient 与 DoDownloadRequest 相同，但允许指定 HTTP 客户端，
+// 用于需要走渠道代理的上游资源回源下载。client 为 nil 时使用默认客户端；
+// 启用 Worker 时仍由 Worker 下载，client 不生效。
+func DoDownloadRequestWithClient(client *http.Client, originUrl string, reason ...string) (resp *http.Response, err error) {
 	if system_setting.EnableWorker() {
 		common.SysLog(fmt.Sprintf("downloading file from worker: %s, reason: %s", originUrl, strings.Join(reason, ", ")))
 		req := &WorkerRequest{
@@ -57,14 +64,20 @@ func DoDownloadRequest(originUrl string, reason ...string) (resp *http.Response,
 			Key: system_setting.WorkerValidKey,
 		}
 		return DoWorkerRequest(req)
-	} else {
-		// SSRF防护：验证请求URL（非Worker模式）
-		fetchSetting := system_setting.GetFetchSetting()
-		if err := common.ValidateURLWithFetchSetting(originUrl, fetchSetting.EnableSSRFProtection, fetchSetting.AllowPrivateIp, fetchSetting.DomainFilterMode, fetchSetting.IpFilterMode, fetchSetting.DomainList, fetchSetting.IpList, fetchSetting.AllowedPorts, fetchSetting.ApplyIPFilterForDomain); err != nil {
-			return nil, fmt.Errorf("request reject: %v", err)
-		}
-
-		common.SysLog(fmt.Sprintf("downloading from origin: %s, reason: %s", common.MaskSensitiveInfo(originUrl), strings.Join(reason, ", ")))
-		return GetHttpClient().Get(originUrl)
 	}
+
+	// SSRF防护：验证请求URL（非Worker模式）
+	fetchSetting := system_setting.GetFetchSetting()
+	if err := common.ValidateURLWithFetchSetting(originUrl, fetchSetting.EnableSSRFProtection, fetchSetting.AllowPrivateIp, fetchSetting.DomainFilterMode, fetchSetting.IpFilterMode, fetchSetting.DomainList, fetchSetting.IpList, fetchSetting.AllowedPorts, fetchSetting.ApplyIPFilterForDomain); err != nil {
+		return nil, fmt.Errorf("request reject: %v", err)
+	}
+
+	common.SysLog(fmt.Sprintf("downloading from origin: %s, reason: %s", common.MaskSensitiveInfo(originUrl), strings.Join(reason, ", ")))
+	if client == nil {
+		client = GetHttpClient()
+	}
+	if client == nil {
+		client = http.DefaultClient
+	}
+	return client.Get(originUrl)
 }
