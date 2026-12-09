@@ -218,7 +218,7 @@ type ModeCapability interface {
 ## 5. 渠道能力矩阵与映射
 
 「待核实」= 上游 API 能力需查官方文档确认，本文档不做推测。
-「互斥」列指**上游约束是否存在**；本地是否强制由各渠道决定：hailuo v2 与 ali minimax 有本地强制逻辑，hailuo v1 仅透传 metadata、依赖上游校验。
+「互斥」列指**上游约束是否存在**；本地是否强制由各渠道决定：hailuo v2、ali minimax、ali wan3 与 ali happywan 有本地强制逻辑，hailuo v1 仅透传 metadata、依赖上游校验。
 
 | 渠道                | 文生 | 首帧   | 尾帧   | 首尾帧     | 参考图 | 参考视频 | 参考音频 | 模式载体                                                       | 互斥   |
 | ------------------- | ---- | ------ | ------ | ---------- | ------ | -------- | -------- | -------------------------------------------------------------- | ------ |
@@ -232,6 +232,7 @@ type ModeCapability interface {
 | ali wan3 (17)       | ✅   | ✅     | 待核实 | **待核实** | ✅     | ✅       | ✅       | `input.media[]`                                                | 是     |
 | ali wan2.x (17)     | ✅   | ✅     | ❌     | ❌         | ❌     | ❌       | ❌       | `input.img_url`                                                | —      |
 | ali happyhorse (17) | ✅   | ✅     | 待核实 | 待核实     | ✅     | 待核实   | 待核实   | `input.media[]`                                                | 是     |
+| ali happywan (17)   | ✅   | ✅     | ✅     | ✅         | ✅     | ✅       | ✅       | `input.media[]` + `parameters.reference_task_type`             | 是     |
 | gemini / vertex     | ✅   | ✅     | ❌     | ❌         | ❌     | ❌       | ❌       | `instance.image` 单图（`lastFrame`/`referenceImages` 为 TODO） | —      |
 | sora (55/1)         | ✅   | ✅     | ❌     | ❌         | ❌     | ❌       | ❌       | 原样透传                                                       | —      |
 

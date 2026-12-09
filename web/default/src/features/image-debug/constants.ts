@@ -156,5 +156,40 @@ export const VIDEO_DURATION_MAX = 30
 export const VIDEO_DURATION_SMART = -1
 /** 允许上传的图片数量上限 */
 export const VIDEO_IMAGE_MAX = 3
+
+/** 按模型族的时长上限：未命中规则时用通用上限（VIDEO_DURATION_MAX）。
+ * HappyWan 支持 2-45 秒（后端 normalizeHappyWanDuration）。 */
+export const VIDEO_DURATION_MAX_RULES: {
+  pattern: RegExp
+  max: number
+}[] = [{ pattern: /happywan/i, max: 45 }]
+
+/** 返回所选模型支持的时长上限（无匹配规则时返回通用上限）。 */
+export function getVideoDurationMax(model: string): number {
+  for (const rule of VIDEO_DURATION_MAX_RULES) {
+    if (rule.pattern.test(model)) {
+      return rule.max
+    }
+  }
+  return VIDEO_DURATION_MAX
+}
+
+/** 按模型族的图片数量上限：未命中规则时用通用上限（VIDEO_IMAGE_MAX）。
+ * HappyWan 参考图最多 50 张（后端 happyWanMediaPlanOptions）。 */
+export const VIDEO_IMAGE_MAX_RULES: {
+  pattern: RegExp
+  max: number
+}[] = [{ pattern: /happywan/i, max: 50 }]
+
+/** 返回所选模型允许上传的图片数量上限（无匹配规则时返回通用上限）。 */
+export function getVideoImageMax(model: string): number {
+  for (const rule of VIDEO_IMAGE_MAX_RULES) {
+    if (rule.pattern.test(model)) {
+      return rule.max
+    }
+  }
+  return VIDEO_IMAGE_MAX
+}
+
 /** 任务轮询间隔（毫秒） */
 export const VIDEO_POLL_INTERVAL_MS = 3000

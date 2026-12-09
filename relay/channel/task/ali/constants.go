@@ -15,6 +15,12 @@ var ModelList = []string{
 	// 百炼第三方托管模型：仅华北2（北京）地域，渠道 base URL 必须为
 	// https://{WorkspaceId}.cn-beijing.maas.aliyuncs.com，详见 docs/ali-bailian-minimax-video.md
 	"MiniMax/MiniMax-H3", // MiniMax H3 视频生成（DashScope 异步视频协议）
+	// 百炼 HappyWan 全能参考视频：仅支持业务空间专属域名
+	// https://{WorkspaceId}.{region}.maas.aliyuncs.com（不支持 dashscope.aliyuncs.com），
+	// 模型、URL、API Key 必须同地域，详见 docs/ali-bailian-happywan-video.md
+	"happywan",          // HappyWan 标准版（文生/图生/参考生视频、视频编辑/延长，最长45秒）
+	"happywan-prime",    // HappyWan 优速版（更快，能力对齐标准版）
+	"happywan-prime-us", // HappyWan 优速版（-us 变体，地域以模型广场为准）
 }
 
 var ChannelName = "ali"

@@ -33,11 +33,11 @@ import { Textarea } from '@/components/ui/textarea'
 import { ModelSelector, GroupSelector } from '@/components/model-group-selector'
 import {
   PROMPT_MAX_LENGTH,
-  VIDEO_DURATION_MAX,
   VIDEO_DURATION_MIN,
   VIDEO_GENERATION_MODES,
-  VIDEO_IMAGE_MAX,
   VIDEO_RATIOS,
+  getVideoDurationMax,
+  getVideoImageMax,
   getVideoResolutions,
 } from '../constants'
 import { fileToDataUrl } from '../lib/file-utils'
@@ -74,10 +74,11 @@ export function VideoDebugForm({
   const handleFilesSelected = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return
     setFileError(null)
-    const remaining = VIDEO_IMAGE_MAX - state.images.length
+    const imageMax = getVideoImageMax(state.model)
+    const remaining = imageMax - state.images.length
     if (remaining <= 0) {
       setFileError(
-        t('You can upload up to {{count}} images.', { count: VIDEO_IMAGE_MAX })
+        t('You can upload up to {{count}} images.', { count: imageMax })
       )
       return
     }
@@ -160,7 +161,8 @@ export function VideoDebugForm({
               </button>
             </div>
           ))}
-          {state.images.length > 0 && state.images.length < VIDEO_IMAGE_MAX && (
+          {state.images.length > 0 &&
+            state.images.length < getVideoImageMax(state.model) && (
             <button
               type='button'
               onClick={() => fileInputRef.current?.click()}
@@ -281,7 +283,7 @@ export function VideoDebugForm({
           <Input
             type='number'
             min={VIDEO_DURATION_MIN}
-            max={VIDEO_DURATION_MAX}
+            max={getVideoDurationMax(state.model)}
             step={1}
             value={state.duration}
             onChange={(e) =>

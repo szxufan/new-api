@@ -1,6 +1,8 @@
 package ali
 
 import (
+	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -8,6 +10,7 @@ import (
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/gin-gonic/gin"
 )
 
 func TestIsHappyHorseModel(t *testing.T) {
@@ -703,7 +706,7 @@ func TestParseTaskResultExactUpstreamBody(t *testing.T) {
 		t.Error("url should be set from video_url")
 	}
 
-	// usage 浮点字段应被 dto.IntValue 正确截断为整数
+	// usage.duration 为浮点 10.0：StringValue 保留原始字面量，计费侧按 float 解析（不截断）
 	var aliResp AliVideoResponse
 	if err := common.Unmarshal(body, &aliResp); err != nil {
 		t.Fatalf("unmarshal AliVideoResponse failed: %v", err)
@@ -711,8 +714,8 @@ func TestParseTaskResultExactUpstreamBody(t *testing.T) {
 	if aliResp.Usage == nil {
 		t.Fatal("usage should be parsed")
 	}
-	if int(aliResp.Usage.Duration) != 10 {
-		t.Errorf("usage.duration mismatch: got %d, want 10", int(aliResp.Usage.Duration))
+	if d, err := strconv.ParseFloat(string(aliResp.Usage.Duration), 64); err != nil || d != 10 {
+		t.Errorf("usage.duration mismatch: got %q, want 10", string(aliResp.Usage.Duration))
 	}
 	if string(aliResp.Usage.SR) != "1080" {
 		t.Errorf("usage.SR mismatch: got %q, want %q", string(aliResp.Usage.SR), "1080")
@@ -748,8 +751,8 @@ func TestParseTaskResultExactMiniMaxBody(t *testing.T) {
 	if string(aliResp.Usage.SR) != "2K" {
 		t.Errorf("usage.SR mismatch: got %q, want %q", string(aliResp.Usage.SR), "2K")
 	}
-	if int(aliResp.Usage.Duration) != 15 {
-		t.Errorf("usage.duration mismatch: got %d, want 15", int(aliResp.Usage.Duration))
+	if d, err := strconv.ParseFloat(string(aliResp.Usage.Duration), 64); err != nil || d != 15 {
+		t.Errorf("usage.duration mismatch: got %q, want 15", string(aliResp.Usage.Duration))
 	}
 }
 
@@ -1440,5 +1443,718 @@ func TestConvertToAliRequest_HappyHorseVideoEdit(t *testing.T) {
 	}
 	if len(aliReq.Input.Media) != 1 || aliReq.Input.Media[0].Type != "reference_image" {
 		t.Errorf("video-edit media = %+v, want single reference_image", aliReq.Input.Media)
+	}
+}
+
+// ============================================================================
+// 百炼 HappyWan 全能参考视频生成（happywan / happywan-prime / happywan-prime-us）
+// ============================================================================
+
+func newHappyWanAliReq() *AliVideoRequest {
+	return &AliVideoRequest{
+		Model:      "happywan",
+		Input:      AliVideoInput{},
+		Parameters: &AliVideoParameters{},
+	}
+}
+
+func TestIsHappyWanModel(t *testing.T) {
+	tests := []struct {
+		model    string
+		expected bool
+	}{
+		{"happywan", true},
+		{"happywan-prime", true},
+		{"happywan-prime-us", true},
+		{"HappyWan-Prime", true},
+		{"wan3.0-video", false},
+		{"happyhorse-1.0-t2v", false},
+		{"MiniMax/MiniMax-H3", false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.model, func(t *testing.T) {
+			if got := isHappyWanModel(tt.model); got != tt.expected {
+				t.Errorf("isHappyWanModel(%q) = %v, want %v", tt.model, got, tt.expected)
+			}
+		})
+	}
+}
+
+func TestConvertHappyWanRequest_T2V(t *testing.T) {
+	adaptor := &TaskAdaptor{}
+	aliReq := newHappyWanAliReq()
+
+	adaptor.convertHappyWanRequest(aliReq, relaycommon.TaskSubmitReq{
+		Model:  "happywan",
+		Prompt: "无人机航拍雪山日出，云海翻涌",
+	})
+
+	if aliReq.Input.Prompt != "无人机航拍雪山日出，云海翻涌" {
+		t.Errorf("prompt mismatch: got %q", aliReq.Input.Prompt)
+	}
+	if len(aliReq.Input.Media) != 0 {
+		t.Errorf("文生视频不应有 media, got %v", mediaTypesOf(aliReq.Input.Media))
+	}
+	if aliReq.Parameters.Resolution != "1080P" {
+		t.Errorf("resolution mismatch: got %q, want 1080P（文档默认，显式设置使计费档位可见）", aliReq.Parameters.Resolution)
+	}
+	if aliReq.Parameters.Ratio != "" {
+		t.Errorf("ratio mismatch: got %q, want 空（上游默认 adaptive）", aliReq.Parameters.Ratio)
+	}
+	if aliReq.Parameters.Duration != -1 {
+		t.Errorf("duration mismatch: got %d, want -1（文档默认智能时长）", aliReq.Parameters.Duration)
+	}
+	if aliReq.Parameters.ReferenceTaskType != "" {
+		t.Errorf("reference_task_type mismatch: got %q, want 空（上游默认 auto）", aliReq.Parameters.ReferenceTaskType)
+	}
+	if aliReq.Parameters.PromptExtend {
+		t.Error("HappyWan 不应设置 prompt_extend（未文档化）")
+	}
+	if aliReq.Parameters.Size != "" {
+		t.Errorf("HappyWan 不应设置 size, got %q", aliReq.Parameters.Size)
+	}
+}
+
+func TestConvertHappyWanRequest_I2V(t *testing.T) {
+	adaptor := &TaskAdaptor{}
+
+	// 单图 → 首帧（图生视频）
+	aliReq := newHappyWanAliReq()
+	adaptor.convertHappyWanRequest(aliReq, relaycommon.TaskSubmitReq{
+		Model:  "happywan",
+		Prompt: "p",
+		Images: []string{"https://example.com/first.png"},
+	})
+	if len(aliReq.Input.Media) != 1 || aliReq.Input.Media[0].Type != "first_frame" {
+		t.Errorf("i2v media = %+v, want single first_frame", aliReq.Input.Media)
+	}
+	if aliReq.Parameters.ReferenceTaskType != "" {
+		t.Errorf("图生视频 reference_task_type 必须为 auto（省略）, got %q", aliReq.Parameters.ReferenceTaskType)
+	}
+
+	// input_reference 经 ValidateMultipartDirect 归一为 images 后同样生效
+	aliReq = newHappyWanAliReq()
+	adaptor.convertHappyWanRequest(aliReq, relaycommon.TaskSubmitReq{
+		Model:          "happywan-prime",
+		Prompt:         "p",
+		InputReference: "https://example.com/ref.png",
+		Images:         []string{"https://example.com/ref.png"}, // 归一结果
+	})
+	if len(aliReq.Input.Media) != 1 || aliReq.Input.Media[0].Type != "first_frame" ||
+		aliReq.Input.Media[0].URL != "https://example.com/ref.png" {
+		t.Errorf("input_reference media = %+v, want first_frame", aliReq.Input.Media)
+	}
+	if aliReq.Input.ImgURL != "" {
+		t.Errorf("HappyWan 不应使用 wan2.x 的 img_url, got %q", aliReq.Input.ImgURL)
+	}
+}
+
+func TestConvertHappyWanRequest_SingularImageFallback(t *testing.T) {
+	adaptor := &TaskAdaptor{}
+
+	// 单数 image 字段（文档声明支持）：自定义钩子渠道需自行归一，不能被静默忽略
+	aliReq := newHappyWanAliReq()
+	adaptor.convertHappyWanRequest(aliReq, relaycommon.TaskSubmitReq{
+		Model:  "happywan",
+		Prompt: "p",
+		Image:  "https://example.com/single.png",
+	})
+	if len(aliReq.Input.Media) != 1 || aliReq.Input.Media[0].Type != "first_frame" ||
+		aliReq.Input.Media[0].URL != "https://example.com/single.png" {
+		t.Errorf("单数 image 应回落为首帧, media = %+v", aliReq.Input.Media)
+	}
+
+	// 同时存在时 input_reference 优先（与统一解析层兜底顺序一致）
+	aliReq = newHappyWanAliReq()
+	adaptor.convertHappyWanRequest(aliReq, relaycommon.TaskSubmitReq{
+		Model:          "happywan",
+		Prompt:         "p",
+		Image:          "https://example.com/single.png",
+		InputReference: "https://example.com/ref.png",
+	})
+	if len(aliReq.Input.Media) != 1 || aliReq.Input.Media[0].URL != "https://example.com/ref.png" {
+		t.Errorf("input_reference 应优先于 image, media = %+v", aliReq.Input.Media)
+	}
+}
+
+func TestConvertHappyWanRequest_ReferenceImages(t *testing.T) {
+	adaptor := &TaskAdaptor{}
+	aliReq := newHappyWanAliReq()
+
+	adaptor.convertHappyWanRequest(aliReq, relaycommon.TaskSubmitReq{
+		Model:  "happywan",
+		Prompt: "图1的人物拿着图2的物品，模仿图3的动作",
+		Images: []string{"https://example.com/1.png", "https://example.com/2.png", "https://example.com/3.png"},
+	})
+
+	if got := mediaTypesOf(aliReq.Input.Media); len(got) != 3 || got[0] != "reference_image" || got[2] != "reference_image" {
+		t.Errorf("多图应全部作为参考图, got %v", got)
+	}
+	if aliReq.Parameters.ReferenceTaskType != "reference" {
+		t.Errorf("reference_task_type = %q, want reference（存在参考素材时按文档示例口径）", aliReq.Parameters.ReferenceTaskType)
+	}
+}
+
+func TestConvertHappyWanRequest_FirstLastFrame(t *testing.T) {
+	adaptor := &TaskAdaptor{}
+	aliReq := newHappyWanAliReq()
+
+	adaptor.convertHappyWanRequest(aliReq, relaycommon.TaskSubmitReq{
+		Model:  "happywan",
+		Prompt: "镜头从清晨推进到黄昏",
+		Metadata: map[string]interface{}{
+			relaycommon.MetadataKeyFirstFrame: "https://example.com/start.png",
+			relaycommon.MetadataKeyLastFrame:  "https://example.com/end.png",
+		},
+	})
+
+	got := mediaTypesOf(aliReq.Input.Media)
+	if len(got) != 2 || got[0] != "first_frame" || got[1] != "last_frame" {
+		t.Errorf("首尾帧 media = %v, want [first_frame last_frame]", got)
+	}
+	if aliReq.Parameters.ReferenceTaskType != "" {
+		t.Errorf("首尾帧生视频 reference_task_type 必须为 auto（省略）, got %q", aliReq.Parameters.ReferenceTaskType)
+	}
+}
+
+func TestConvertHappyWanRequest_MixedReference(t *testing.T) {
+	adaptor := &TaskAdaptor{}
+	aliReq := newHappyWanAliReq()
+
+	adaptor.convertHappyWanRequest(aliReq, relaycommon.TaskSubmitReq{
+		Model:  "happywan",
+		Prompt: "图1的人物模仿视频1的动作，配上音频1的声音",
+		Metadata: map[string]interface{}{
+			relaycommon.MetadataKeyReferenceImages: []string{"https://example.com/p.jpg"},
+			relaycommon.MetadataKeyReferenceVideos: []string{"https://example.com/m.mp4"},
+			relaycommon.MetadataKeyReferenceAudios: []string{"https://example.com/v.mp3"},
+		},
+	})
+
+	got := mediaTypesOf(aliReq.Input.Media)
+	want := []string{"reference_image", "reference_video", "reference_audio"}
+	if len(got) != len(want) {
+		t.Fatalf("混合参考 media = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("media[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+	if aliReq.Parameters.ReferenceTaskType != "reference" {
+		t.Errorf("reference_task_type = %q, want reference", aliReq.Parameters.ReferenceTaskType)
+	}
+}
+
+func TestConvertHappyWanRequest_ExclusiveDowngrade(t *testing.T) {
+	adaptor := &TaskAdaptor{}
+	aliReq := newHappyWanAliReq()
+
+	// 首尾帧与参考素材互斥：冲突时降级为参考图（全能参考模型，保留素材优先）
+	adaptor.convertHappyWanRequest(aliReq, relaycommon.TaskSubmitReq{
+		Model:  "happywan",
+		Prompt: "p",
+		Metadata: map[string]interface{}{
+			relaycommon.MetadataKeyFirstFrame:      "https://example.com/first.png",
+			relaycommon.MetadataKeyReferenceImages: []string{"https://example.com/ref.png"},
+		},
+	})
+
+	got := mediaTypesOf(aliReq.Input.Media)
+	if len(got) != 2 || got[0] != "reference_image" || got[1] != "reference_image" {
+		t.Errorf("互斥冲突应降级首帧为参考图, got %v", got)
+	}
+}
+
+func TestConvertHappyWanRequest_Limits(t *testing.T) {
+	adaptor := &TaskAdaptor{}
+
+	makeURLs := func(n int, ext string) []string {
+		urls := make([]string, n)
+		for i := range urls {
+			urls[i] = "https://example.com/" + strconv.Itoa(i) + ext
+		}
+		return urls
+	}
+
+	aliReq := newHappyWanAliReq()
+	adaptor.convertHappyWanRequest(aliReq, relaycommon.TaskSubmitReq{
+		Model:  "happywan",
+		Prompt: "p",
+		Metadata: map[string]interface{}{
+			relaycommon.MetadataKeyReferenceImages: makeURLs(51, ".png"),
+			relaycommon.MetadataKeyReferenceVideos: makeURLs(11, ".mp4"),
+			relaycommon.MetadataKeyReferenceAudios: makeURLs(11, ".mp3"),
+		},
+	})
+
+	counts := map[string]int{}
+	for _, m := range aliReq.Input.Media {
+		counts[m.Type]++
+	}
+	if counts["reference_image"] != 50 {
+		t.Errorf("参考图应截断为 50, got %d", counts["reference_image"])
+	}
+	if counts["reference_video"] != 10 {
+		t.Errorf("参考视频应截断为 10, got %d", counts["reference_video"])
+	}
+	if counts["reference_audio"] != 10 {
+		t.Errorf("参考音频应截断为 10, got %d", counts["reference_audio"])
+	}
+}
+
+func TestConvertHappyWanRequest_EditExtend(t *testing.T) {
+	adaptor := &TaskAdaptor{}
+
+	// edit：ratio 必须 adaptive、duration 必须 -1（即使客户端传了其他时长）
+	aliReq := newHappyWanAliReq()
+	adaptor.convertHappyWanRequest(aliReq, relaycommon.TaskSubmitReq{
+		Model:    "happywan",
+		Prompt:   "把视频中的背景换成雪山",
+		Duration: 5,
+		Size:     "16:9",
+		Metadata: map[string]interface{}{
+			"parameters":                           map[string]interface{}{"reference_task_type": "edit"},
+			relaycommon.MetadataKeyReferenceVideos: []string{"https://example.com/src.mp4"},
+		},
+	})
+	if aliReq.Parameters.ReferenceTaskType != "edit" {
+		t.Errorf("reference_task_type = %q, want edit", aliReq.Parameters.ReferenceTaskType)
+	}
+	if aliReq.Parameters.Ratio != "adaptive" {
+		t.Errorf("edit ratio = %q, want adaptive（文档约束）", aliReq.Parameters.Ratio)
+	}
+	if aliReq.Parameters.Duration != -1 {
+		t.Errorf("edit duration = %d, want -1（文档约束）", aliReq.Parameters.Duration)
+	}
+
+	// extend：ratio 必须 adaptive，时长按正常归一
+	aliReq = newHappyWanAliReq()
+	adaptor.convertHappyWanRequest(aliReq, relaycommon.TaskSubmitReq{
+		Model:    "happywan",
+		Prompt:   "向后延长视频",
+		Duration: 10,
+		Metadata: map[string]interface{}{
+			"parameters":                           map[string]interface{}{"reference_task_type": "extend"},
+			relaycommon.MetadataKeyReferenceVideos: []string{"https://example.com/src.mp4"},
+		},
+	})
+	if aliReq.Parameters.ReferenceTaskType != "extend" {
+		t.Errorf("reference_task_type = %q, want extend", aliReq.Parameters.ReferenceTaskType)
+	}
+	if aliReq.Parameters.Ratio != "adaptive" {
+		t.Errorf("extend ratio = %q, want adaptive（文档约束）", aliReq.Parameters.Ratio)
+	}
+	if aliReq.Parameters.Duration != 10 {
+		t.Errorf("extend duration = %d, want 10", aliReq.Parameters.Duration)
+	}
+}
+
+func TestConvertHappyWanRequest_Size(t *testing.T) {
+	tests := []struct {
+		name           string
+		size           string
+		wantRatio      string
+		wantResolution string
+	}{
+		{"21:9 透传", "21:9", "21:9", "1080P"},
+		{"adaptive 透传", "adaptive", "adaptive", "1080P"},
+		{"1080P 像素", "1920*1080", "16:9", "1080P"},
+		{"720P 像素", "1280*720", "16:9", "720P"},
+		{"竖屏像素", "720*1280", "9:16", "720P"},
+		{"档位透传", "720P", "", "720P"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			adaptor := &TaskAdaptor{}
+			aliReq := newHappyWanAliReq()
+			adaptor.convertHappyWanRequest(aliReq, relaycommon.TaskSubmitReq{
+				Model:  "happywan",
+				Prompt: "p",
+				Size:   tt.size,
+			})
+			if aliReq.Parameters.Ratio != tt.wantRatio {
+				t.Errorf("ratio = %q, want %q", aliReq.Parameters.Ratio, tt.wantRatio)
+			}
+			if aliReq.Parameters.Resolution != tt.wantResolution {
+				t.Errorf("resolution = %q, want %q", aliReq.Parameters.Resolution, tt.wantResolution)
+			}
+		})
+	}
+}
+
+func TestNormalizeHappyWanDuration(t *testing.T) {
+	tests := []struct {
+		name     string
+		duration int
+		seconds  string
+		want     int
+	}{
+		{"未指定→智能时长", 0, "", -1},
+		{"-1 保留", -1, "", -1},
+		{"低于下限收敛", 1, "", 2},
+		{"下限", 2, "", 2},
+		{"上限", 45, "", 45},
+		{"超上限收敛", 50, "", 45},
+		{"seconds 字符串", 0, "10", 10},
+		{"seconds 非法", 0, "abc", -1},
+		{"duration 优先于 seconds", 5, "10", 5},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := normalizeHappyWanDuration(relaycommon.TaskSubmitReq{Duration: tt.duration, Seconds: tt.seconds})
+			if got != tt.want {
+				t.Errorf("normalizeHappyWanDuration(%d, %q) = %d, want %d", tt.duration, tt.seconds, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestConvertToAliRequest_HappyWanBranch(t *testing.T) {
+	adaptor := &TaskAdaptor{}
+	info := newMiniMaxRelayInfo(false, "")
+
+	aliReq, err := adaptor.convertToAliRequest(info, relaycommon.TaskSubmitReq{
+		Model:  "happywan",
+		Prompt: "p",
+	})
+	if err != nil {
+		t.Fatalf("convertToAliRequest failed: %v", err)
+	}
+	// 分支路由生效：走 HappyWan 而非 wan 兜底（wan 兜底会给出 720P + prompt_extend + duration 5）
+	if aliReq.Parameters.Resolution != "1080P" {
+		t.Errorf("resolution = %q, want 1080P（说明未走 HappyWan 分支）", aliReq.Parameters.Resolution)
+	}
+	if aliReq.Parameters.PromptExtend {
+		t.Error("HappyWan 分支不应设置 prompt_extend")
+	}
+	if aliReq.Parameters.Duration != -1 {
+		t.Errorf("duration = %d, want -1", aliReq.Parameters.Duration)
+	}
+}
+
+func TestConvertToAliRequest_HappyWanModelMapped(t *testing.T) {
+	adaptor := &TaskAdaptor{}
+	info := newMiniMaxRelayInfo(true, "happywan-prime")
+
+	aliReq, err := adaptor.convertToAliRequest(info, relaycommon.TaskSubmitReq{
+		Model:  "my-video",
+		Prompt: "p",
+	})
+	if err != nil {
+		t.Fatalf("convertToAliRequest failed: %v", err)
+	}
+	if aliReq.Model != "happywan-prime" {
+		t.Errorf("模型映射后应使用上游模型名, got %q", aliReq.Model)
+	}
+	if aliReq.Parameters.Resolution != "1080P" {
+		t.Errorf("resolution = %q, want 1080P（按上游模型名路由）", aliReq.Parameters.Resolution)
+	}
+}
+
+func TestConvertToAliRequest_HappyWanMetadataCannotChangeModel(t *testing.T) {
+	adaptor := &TaskAdaptor{}
+	info := newMiniMaxRelayInfo(false, "")
+
+	_, err := adaptor.convertToAliRequest(info, relaycommon.TaskSubmitReq{
+		Model:  "happywan",
+		Prompt: "p",
+		Metadata: map[string]interface{}{
+			"model": "wan3.0-video",
+		},
+	})
+	if err == nil {
+		t.Fatal("metadata 改写 model 应被拒绝（计费绕过防护）")
+	}
+}
+
+func TestConvertToAliRequest_HappyWanMetadataEscapeHatch(t *testing.T) {
+	adaptor := &TaskAdaptor{}
+	info := newMiniMaxRelayInfo(false, "")
+
+	aliReq, err := adaptor.convertToAliRequest(info, relaycommon.TaskSubmitReq{
+		Model:  "happywan",
+		Prompt: "p",
+		Metadata: map[string]interface{}{
+			"parameters": map[string]interface{}{
+				"resolution":        "480P",
+				"ratio":             "21:9",
+				"duration":          10,
+				"audio":             false,
+				"watermark":         true,
+				"return_last_frame": false,
+				"output_format":     "mov",
+			},
+			"input": map[string]interface{}{
+				"media": []interface{}{
+					map[string]interface{}{"type": "reference_video", "url": "https://example.com/v.mp4"},
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("convertToAliRequest failed: %v", err)
+	}
+	p := aliReq.Parameters
+	if p.Resolution != "480P" || p.Ratio != "21:9" || p.Duration != 10 {
+		t.Errorf("parameters 覆盖失败: %+v", p)
+	}
+	if p.Audio == nil || *p.Audio != false {
+		t.Errorf("audio 显式 false 应保留, got %v", p.Audio)
+	}
+	if !p.Watermark {
+		t.Error("watermark=true 应生效")
+	}
+	if p.ReturnLastFrame == nil || *p.ReturnLastFrame != false {
+		t.Errorf("return_last_frame 显式 false 应保留（指针类型）, got %v", p.ReturnLastFrame)
+	}
+	if p.OutputFormat != "mov" {
+		t.Errorf("output_format = %q, want mov", p.OutputFormat)
+	}
+	if len(aliReq.Input.Media) != 1 || aliReq.Input.Media[0].Type != "reference_video" {
+		t.Errorf("metadata.input.media 覆盖失败: %+v", aliReq.Input.Media)
+	}
+}
+
+func TestProcessAliOtherRatios_HappyWan(t *testing.T) {
+	tests := []struct {
+		model         string
+		resolution    string
+		expectedValue float64
+	}{
+		{"happywan", "480P", 1.0},
+		{"happywan", "720P", 2.0},
+		{"happywan", "1080P", 4.0},
+		{"happywan-prime", "720P", 2.0},
+		{"happywan-prime-us", "1080P", 4.0},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.model+"_"+tt.resolution, func(t *testing.T) {
+			aliReq := &AliVideoRequest{
+				Model:      tt.model,
+				Parameters: &AliVideoParameters{Resolution: tt.resolution},
+			}
+			ratios, err := ProcessAliOtherRatios(aliReq)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			key := "resolution-" + tt.resolution
+			if val, ok := ratios[key]; !ok || val != tt.expectedValue {
+				t.Errorf("ratios[%q] = %v (ok=%v), want %v", key, val, ok, tt.expectedValue)
+			}
+		})
+	}
+}
+
+func TestEstimateBilling_HappyWanSmartDuration(t *testing.T) {
+	adaptor := &TaskAdaptor{}
+	info := newMiniMaxRelayInfo(false, "")
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+
+	// 智能时长（未指定 duration → -1）：按名义秒数预扣
+	c.Set("task_request", relaycommon.TaskSubmitReq{Model: "happywan", Prompt: "p"})
+	ratios := adaptor.EstimateBilling(c, info)
+	if ratios["seconds"] != happyWanNominalSeconds {
+		t.Errorf("seconds = %v, want %d（名义预扣秒数）", ratios["seconds"], happyWanNominalSeconds)
+	}
+	if ratios["resolution-1080P"] != 4 {
+		t.Errorf("resolution-1080P = %v, want 4", ratios["resolution-1080P"])
+	}
+
+	// 显式时长：按实际请求秒数预扣
+	c.Set("task_request", relaycommon.TaskSubmitReq{Model: "happywan", Prompt: "p", Duration: 10})
+	ratios = adaptor.EstimateBilling(c, info)
+	if ratios["seconds"] != 10 {
+		t.Errorf("seconds = %v, want 10", ratios["seconds"])
+	}
+
+	// 非 happywan 模型行为不变（wan3.0 的 -1 原样返回，由 AddOtherRatio 下游丢弃）
+	c.Set("task_request", relaycommon.TaskSubmitReq{Model: "wan3.0-video", Prompt: "p", Duration: -1})
+	ratios = adaptor.EstimateBilling(c, info)
+	if ratios["seconds"] != -1 {
+		t.Errorf("wan3.0 seconds = %v, want -1（现状不变）", ratios["seconds"])
+	}
+}
+
+// TestBuildHappyWanMedia_SkipsEmptyURLs 回归锚点：images 数组含空串/空白串时
+// 不应生成 url 为空的素材项（会导致上游 InvalidParameter）。
+func TestBuildHappyWanMedia_SkipsEmptyURLs(t *testing.T) {
+	adaptor := &TaskAdaptor{}
+	aliReq := newHappyWanAliReq()
+	adaptor.convertHappyWanRequest(aliReq, relaycommon.TaskSubmitReq{
+		Model:  "happywan",
+		Prompt: "p",
+		Images: []string{"", "  ", "https://example.com/1.png", "https://example.com/2.png"},
+	})
+	if len(aliReq.Input.Media) != 2 {
+		t.Fatalf("空白 URL 应被剔除, media = %+v", aliReq.Input.Media)
+	}
+	for _, m := range aliReq.Input.Media {
+		if m.Type != "reference_image" || strings.TrimSpace(m.URL) == "" {
+			t.Errorf("无效素材项: %+v", m)
+		}
+	}
+}
+
+func TestAdjustBillingOnComplete_HappyWan(t *testing.T) {
+	// base = ModelRatio/2 × QuotaPerUnit × GroupRatio（与提交期预扣公式一致）
+	base := 0.5 / 2 * common.QuotaPerUnit * 1.0
+	newBC := func() *model.TaskBillingContext {
+		return &model.TaskBillingContext{
+			ModelRatio:      0.5,
+			GroupRatio:      1.0,
+			OriginModelName: "happywan",
+			OtherRatios:     map[string]float64{"seconds": 5, "resolution-1080P": 4},
+		}
+	}
+	successBody := func(usage string) string {
+		body := `{"output":{"task_id":"t","task_status":"SUCCEEDED","video_url":"https://example.com/v.mp4"}`
+		if usage != "" {
+			body += `,"usage":` + usage
+		}
+		return body + `}`
+	}
+
+	tests := []struct {
+		name          string
+		status        model.TaskStatus
+		upstreamModel string
+		bc            *model.TaskBillingContext
+		body          string
+		want          int
+	}{
+		{
+			name:   "智能时长按实际用量结算",
+			status: model.TaskStatusSuccess,
+			bc:     newBC(),
+			body:   successBody(`{"duration":10,"video_count":1,"SR":1080}`),
+			want:   int(base * 4 * 10),
+		},
+		{
+			name:   "小数秒与 SR 换档",
+			status: model.TaskStatusSuccess,
+			bc:     newBC(),
+			body:   successBody(`{"duration":5.5,"video_count":1,"SR":720}`),
+			want:   int(base * 2 * 5.5),
+		},
+		{
+			name:   "SR 缺失沿用提交期档位",
+			status: model.TaskStatusSuccess,
+			bc:     newBC(),
+			body:   successBody(`{"duration":10,"video_count":1}`),
+			want:   int(base * 4 * 10),
+		},
+		{
+			name:   "中转信封（usage 嵌套在 data 内）正常结算",
+			status: model.TaskStatusSuccess,
+			bc:     newBC(),
+			body:   `{"code":200,"data":` + successBody(`{"duration":10,"video_count":1,"SR":1080}`) + `}`,
+			want:   int(base * 4 * 10),
+		},
+		{
+			name:   "无 usage 保持预扣",
+			status: model.TaskStatusSuccess,
+			bc:     newBC(),
+			body:   successBody(""),
+			want:   0,
+		},
+		{
+			name:   "duration 为 0 保持预扣",
+			status: model.TaskStatusSuccess,
+			bc:     newBC(),
+			body:   successBody(`{"duration":0,"video_count":1}`),
+			want:   0,
+		},
+		{
+			name:   "按次计费跳过结算",
+			status: model.TaskStatusSuccess,
+			bc: func() *model.TaskBillingContext {
+				bc := newBC()
+				bc.PerCallBilling = true
+				return bc
+			}(),
+			body: successBody(`{"duration":10,"video_count":1,"SR":1080}`),
+			want: 0,
+		},
+		{
+			name:   "非 happywan 模型不结算",
+			status: model.TaskStatusSuccess,
+			bc: func() *model.TaskBillingContext {
+				bc := newBC()
+				bc.OriginModelName = "wan3.0-video"
+				return bc
+			}(),
+			body: successBody(`{"duration":10,"video_count":1,"SR":1080}`),
+			want: 0,
+		},
+		{
+			name:          "模型映射后按上游名结算",
+			status:        model.TaskStatusSuccess,
+			upstreamModel: "happywan-prime",
+			bc: func() *model.TaskBillingContext {
+				bc := newBC()
+				bc.OriginModelName = "my-video"
+				return bc
+			}(),
+			body: successBody(`{"duration":10,"video_count":1,"SR":1080}`),
+			want: int(base * 4 * 10),
+		},
+		{
+			name:   "失败态不结算（走独立退款）",
+			status: model.TaskStatusFailure,
+			bc:     newBC(),
+			body:   successBody(`{"duration":10,"video_count":1,"SR":1080}`),
+			want:   0,
+		},
+		{
+			name:   "无计费上下文保持预扣",
+			status: model.TaskStatusSuccess,
+			bc:     nil,
+			body:   successBody(`{"duration":10,"video_count":1,"SR":1080}`),
+			want:   0,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			adaptor := &TaskAdaptor{}
+			task := &model.Task{
+				Status:     tt.status,
+				Data:       []byte(tt.body),
+				Properties: model.Properties{UpstreamModelName: tt.upstreamModel},
+			}
+			task.PrivateData.BillingContext = tt.bc
+			if got := adaptor.AdjustBillingOnComplete(task, &relaycommon.TaskInfo{}); got != tt.want {
+				t.Errorf("AdjustBillingOnComplete = %d, want %d", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestConvertWanRequest_SecondsParsing 回归锚点：req.Seconds 解析的 err 判断曾写反
+// （if err != nil 才赋值），导致合法 seconds 字符串被忽略。
+func TestConvertWanRequest_SecondsParsing(t *testing.T) {
+	adaptor := &TaskAdaptor{}
+
+	aliReq := &AliVideoRequest{Model: "wan2.2-i2v-plus", Parameters: &AliVideoParameters{}}
+	adaptor.convertWanRequest(aliReq, relaycommon.TaskSubmitReq{Model: "wan2.2-i2v-plus", Prompt: "p", Seconds: "8"})
+	if aliReq.Parameters.Duration != 8 {
+		t.Errorf("合法 seconds 应生效: duration = %d, want 8", aliReq.Parameters.Duration)
+	}
+
+	aliReq = &AliVideoRequest{Model: "wan2.2-i2v-plus", Parameters: &AliVideoParameters{}}
+	adaptor.convertWanRequest(aliReq, relaycommon.TaskSubmitReq{Model: "wan2.2-i2v-plus", Prompt: "p", Seconds: "abc"})
+	if aliReq.Parameters.Duration != 0 {
+		t.Errorf("非法 seconds 不应赋值: duration = %d, want 0", aliReq.Parameters.Duration)
+	}
+
+	aliReq = &AliVideoRequest{Model: "wan2.2-i2v-plus", Parameters: &AliVideoParameters{}}
+	adaptor.convertWanRequest(aliReq, relaycommon.TaskSubmitReq{Model: "wan2.2-i2v-plus", Prompt: "p"})
+	if aliReq.Parameters.Duration != 5 {
+		t.Errorf("未指定时长应默认 5: duration = %d, want 5", aliReq.Parameters.Duration)
 	}
 }

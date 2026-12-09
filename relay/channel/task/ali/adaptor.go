@@ -7,6 +7,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -59,11 +60,16 @@ type AliVideoParameters struct {
 	Resolution   string `json:"resolution,omitempty"`    // 分辨率: 480P/720P/1080P（图生视频、首尾帧生视频）
 	Size         string `json:"size,omitempty"`          // 尺寸: 如 "832*480"（文生视频）
 	Ratio        string `json:"ratio,omitempty"`         // 宽高比: 16:9/4:3/1:1/3:4/9:16/adaptive（HappyHorse、万相3.0）
-	Duration     int    `json:"duration,omitempty"`      // 时长: 3-10秒（wan2.x），2-30秒或-1智能时长（万相3.0）
+	Duration     int    `json:"duration,omitempty"`      // 时长: 3-10秒（wan2.x），2-30秒或-1智能时长（万相3.0），2-45秒或-1（HappyWan）
 	PromptExtend bool   `json:"prompt_extend,omitempty"` // 是否开启prompt智能改写
 	Watermark    bool   `json:"watermark,omitempty"`     // 是否添加水印
 	Audio        *bool  `json:"audio,omitempty"`         // 是否添加音频（wan2.5）
 	Seed         int    `json:"seed,omitempty"`          // 随机数种子
+	// HappyWan 专属字段（百炼全能参考视频），见 docs/ali-bailian-happywan-video.md。
+	// omitempty 保证其他模型序列化不变；新字段自动接入 metadata 逃生通道。
+	ReferenceTaskType string `json:"reference_task_type,omitempty"` // 任务类型: auto/reference/edit/extend（上游默认 auto）
+	ReturnLastFrame   *bool  `json:"return_last_frame,omitempty"`   // 是否返回无水印尾帧 JPEG（指针保留显式 false）
+	OutputFormat      string `json:"output_format,omitempty"`       // 输出格式: mp4/mov（上游默认 mp4）
 }
 
 // AliVideoResponse 阿里通义万相响应
@@ -93,8 +99,10 @@ type AliVideoOutput struct {
 
 // AliUsage 使用统计
 type AliUsage struct {
-	Duration   dto.IntValue `json:"duration,omitempty"`
-	VideoCount dto.IntValue `json:"video_count,omitempty"`
+	// Duration 可能为非整数秒（HappyWan 视频编辑输出），用 StringValue 兼容数字与字符串，
+	// 计费侧按 float 解析（见 AdjustBillingOnComplete）。
+	Duration   dto.StringValue `json:"duration,omitempty"`
+	VideoCount dto.IntValue    `json:"video_count,omitempty"`
 	// SR 超分档位：万相返回数字（如 1080），MiniMax 返回字符串（如 "2K"），
 	// 故用 StringValue 兼容两种形态（数字会被转为其字符串表示）。
 	SR dto.StringValue `json:"SR,omitempty"`
@@ -271,6 +279,11 @@ func ProcessAliOtherRatios(aliReq *AliVideoRequest) (map[string]float64, error) 
 			"720P":  1,
 			"1080P": 1.6 / 0.9,
 		},
+		// HappyWan：相对档位（480P 基准），上线前需按百炼控制台实际单价校准，
+		// 见 happyWanResolutionRatios 注释与 docs/ali-bailian-happywan-video.md。
+		"happywan":          happyWanResolutionRatios,
+		"happywan-prime":    happyWanResolutionRatios,
+		"happywan-prime-us": happyWanResolutionRatios,
 		// 百炼第三方托管 MiniMax：768P 为基准档，2K 取其 2 倍。
 		// 倍率为相对档位，上线前需按百炼控制台实际单价校准，
 		// 详见 docs/ali-bailian-minimax-video.md 的「计费」章节。
@@ -310,6 +323,12 @@ func ProcessAliOtherRatios(aliReq *AliVideoRequest) (map[string]float64, error) 
 
 func isHappyHorseModel(model string) bool {
 	return strings.Contains(model, "happyhorse")
+}
+
+// isHappyWanModel 判断是否为百炼 HappyWan 全能参考视频模型
+// （happywan / happywan-prime / happywan-prime-us，兼容大小写与中转改名）。
+func isHappyWanModel(model string) bool {
+	return strings.Contains(strings.ToLower(model), "happywan")
 }
 
 // ============================
@@ -373,6 +392,8 @@ func (a *TaskAdaptor) convertToAliRequest(info *relaycommon.RelayInfo, req relay
 
 	if isHappyHorseModel(upstreamModel) {
 		a.convertHappyHorseRequest(aliReq, req)
+	} else if isHappyWanModel(upstreamModel) {
+		a.convertHappyWanRequest(aliReq, req)
 	} else if isWan3Model(upstreamModel) {
 		a.convertWan3Request(aliReq, req)
 	} else if isMiniMaxModel(upstreamModel) {
@@ -686,6 +707,209 @@ func wan3MediaPlanOptions() relaycommon.MediaPlanOptions {
 	}
 }
 
+// ============================
+// 百炼 HappyWan 全能参考视频生成
+// 文档：https://docs.bailian.console.aliyun.com/zh/model-studio/happywan-video-generation-api-reference
+//
+// 与万相共用 DashScope 异步视频协议（同端点、同查询接口、同状态枚举）。差异：
+// input.media 支持全部 5 种素材 type（已对照官方文档核实），parameters 新增
+// reference_task_type / return_last_frame / output_format，时长 2-45 秒或 -1
+// 智能时长（默认），宽高比另支持 21:9。详见 docs/ali-bailian-happywan-video.md。
+// ============================
+
+// HappyWan 素材数量上限：首/尾帧各 1，参考图 50、参考视频 10、参考音频 10，总数 70
+const (
+	happyWanMaxFrameImages     = 1
+	happyWanMaxReferenceImages = 50
+	happyWanMaxReferenceVideos = 10
+	happyWanMaxReferenceAudios = 10
+	happyWanMaxTotalMedia      = 70
+)
+
+// happyWanNominalSeconds 智能时长（-1）的预扣名义秒数：实际时长由模型决定，
+// 提交期按此名义值预扣，完成后 AdjustBillingOnComplete 按 usage 实际时长差额结算。
+const happyWanNominalSeconds = 5
+
+// happyWanRatios HappyWan 支持的官方宽高比（比万相3.0 多 21:9，与百炼 MiniMax 同集合）
+var happyWanRatios = []string{"21:9", "16:9", "4:3", "1:1", "3:4", "9:16"}
+
+// happyWanResolutionRatios 相对计费档位（480P 为基准）。
+// 倍率为相对档位，上线前需按百炼控制台实际单价校准（官方 API 文档无价格表），
+// 详见 docs/ali-bailian-happywan-video.md 的「计费」章节。
+var happyWanResolutionRatios = map[string]float64{
+	"480P":  1,
+	"720P":  2,
+	"1080P": 4,
+}
+
+// convertHappyWanRequest HappyWan（happywan / happywan-prime / happywan-prime-us）请求转换。
+// 全能参考模型：素材统一走 input.media；不输出 prompt_extend / size 等未文档化字段。
+// metadata.parameters.* 与 metadata.input.* 的覆盖由 convertToAliRequest 统一处理（逃生通道）。
+func (a *TaskAdaptor) convertHappyWanRequest(aliReq *AliVideoRequest, req relaycommon.TaskSubmitReq) {
+	// prompt 不做截断：超长交由上游校验报错，避免静默篡改用户输入
+	aliReq.Input.Prompt = req.Prompt
+
+	// 统一解析层的 input_reference / image 兜底仅在 ImplicitImages==nil 时生效，
+	// 自定义钩子渠道需自行归一。这里按同一优先级补归一，避免客户端使用单数
+	// image 字段（文档声明支持）时被静默忽略为文生视频。
+	if len(req.Images) == 0 {
+		if ref := strings.TrimSpace(req.InputReference); ref != "" {
+			req.Images = []string{ref}
+		} else if img := strings.TrimSpace(req.Image); img != "" {
+			req.Images = []string{img}
+		}
+	}
+
+	plan, _ := relaycommon.BuildMediaPlan(req, happyWanMediaPlanOptions())
+	aliReq.Input.Media = buildHappyWanMedia(plan)
+
+	aliReq.Parameters.Duration = normalizeHappyWanDuration(req)
+
+	// 宽高比与分辨率（收敛规则同万相3.0，比例集另含 21:9）：
+	// - "16:9"/"21:9" 等官方宽高比或 "adaptive" 直接透传
+	// - "1920*1080" 等像素尺寸换算为最接近的 ratio / resolution
+	// - "480P" 等分辨率档位直接透传
+	// - 未指定时显式使用文档默认 1080P（使计费档位可见），ratio 留空走上游默认 adaptive
+	aliReq.Parameters.Resolution = "1080P"
+	if req.Size != "" {
+		switch {
+		case strings.Contains(req.Size, ":"), strings.EqualFold(req.Size, "adaptive"):
+			aliReq.Parameters.Ratio = req.Size
+		default:
+			if ratio := sizeToHappyWanRatio(req.Size); ratio != "" {
+				aliReq.Parameters.Ratio = ratio
+			}
+		}
+		if resolution := sizeToWan3Resolution(req.Size); resolution != "" {
+			aliReq.Parameters.Resolution = resolution
+		}
+	}
+
+	// 任务类型：无显式值且存在参考素材时按文档示例口径置 reference；否则省略
+	// （上游默认 auto，文生/图生视频必须为 auto）。edit/extend 仅能经
+	// metadata.parameters.reference_task_type 显式指定，此处提前读取以按文档约束
+	// 收敛 ratio=adaptive、edit duration=-1；metadata 覆盖阶段仍以客户端显式值为最终优先。
+	hasReference := len(plan.ReferenceImages) > 0 || len(plan.ReferenceVideos) > 0 || len(plan.ReferenceAudios) > 0
+	switch happyWanMetadataTaskType(req.Metadata) {
+	case "edit":
+		aliReq.Parameters.ReferenceTaskType = "edit"
+		aliReq.Parameters.Ratio = "adaptive"
+		aliReq.Parameters.Duration = -1
+	case "extend":
+		aliReq.Parameters.ReferenceTaskType = "extend"
+		aliReq.Parameters.Ratio = "adaptive"
+	default:
+		if hasReference {
+			aliReq.Parameters.ReferenceTaskType = "reference"
+		}
+	}
+}
+
+// happyWanMetadataTaskType 读取 metadata.parameters.reference_task_type（edit/extend 模式的唯一入口）。
+func happyWanMetadataTaskType(metadata map[string]interface{}) string {
+	params, ok := metadata["parameters"].(map[string]interface{})
+	if !ok {
+		return ""
+	}
+	taskType, _ := params["reference_task_type"].(string)
+	return strings.ToLower(strings.TrimSpace(taskType))
+}
+
+// buildHappyWanMedia 将 plan 的全部 5 种已核实素材 type 映射为 input.media。
+// 首尾帧与参考素材互斥，冲突由统一解析层降级为参考图（见 happyWanMediaPlanOptions）。
+// 空白 URL 剔除，避免 images 数组含空串时向上游发送无效素材。
+func buildHappyWanMedia(plan relaycommon.MediaPlan) []AliMedia {
+	media := make([]AliMedia, 0, 2+len(plan.ReferenceImages)+len(plan.ReferenceVideos)+len(plan.ReferenceAudios))
+	appendMedia := func(mediaType, url string) {
+		if url = strings.TrimSpace(url); url != "" {
+			media = append(media, AliMedia{Type: mediaType, URL: url})
+		}
+	}
+	appendMedia("first_frame", plan.FirstFrame)
+	appendMedia("last_frame", plan.LastFrame)
+	for _, url := range plan.ReferenceImages {
+		appendMedia("reference_image", url)
+	}
+	for _, url := range plan.ReferenceVideos {
+		appendMedia("reference_video", url)
+	}
+	for _, url := range plan.ReferenceAudios {
+		appendMedia("reference_audio", url)
+	}
+	if len(media) == 0 {
+		return nil
+	}
+	return media
+}
+
+// happyWanMediaPlanOptions HappyWan 的素材上限与隐式规则：
+// 单图 → 首帧（图生视频）；多图 → 全部参考图（参考生视频），与万相3.0 一致（§9 决策）；
+// 首尾帧与参考素材互斥，冲突降级为参考图（全能参考模型，保留素材优先）。
+func happyWanMediaPlanOptions() relaycommon.MediaPlanOptions {
+	return relaycommon.MediaPlanOptions{
+		Limits: relaycommon.MediaLimits{
+			MaxFirstFrame:       happyWanMaxFrameImages,
+			MaxLastFrame:        happyWanMaxFrameImages,
+			MaxReferenceImage:   happyWanMaxReferenceImages,
+			MaxReferenceVideo:   happyWanMaxReferenceVideos,
+			MaxReferenceAudio:   happyWanMaxReferenceAudios,
+			MaxTotalMedia:       happyWanMaxTotalMedia,
+			MutualExclusive:     true,
+			OnExclusiveConflict: relaycommon.DowngradeFramesToReference,
+		},
+		ImplicitImages: func(images []string, plan *relaycommon.MediaPlan) {
+			if len(images) == 1 {
+				plan.FirstFrame = images[0]
+				return
+			}
+			plan.ReferenceImages = append(plan.ReferenceImages, images...)
+		},
+	}
+}
+
+// normalizeHappyWanDuration HappyWan 时长归一化：有效范围 2-45 秒，-1 表示智能时长（文档默认），
+// 未指定时使用 -1，超范围值收敛到边界。
+func normalizeHappyWanDuration(req relaycommon.TaskSubmitReq) int {
+	duration := req.Duration
+	if duration == 0 && req.Seconds != "" {
+		if seconds, err := strconv.Atoi(req.Seconds); err == nil {
+			duration = seconds
+		}
+	}
+	switch {
+	case duration <= 0: // -1 智能时长；未指定同样使用文档默认智能时长
+		return -1
+	case duration < 2:
+		return 2
+	case duration > 45:
+		return 45
+	default:
+		return duration
+	}
+}
+
+// sizeToHappyWanRatio 将像素尺寸换算为最接近的 HappyWan 官方宽高比；无法解析时返回空串。
+func sizeToHappyWanRatio(size string) string {
+	w, h, ok := parseSizeDimensions(size)
+	if !ok {
+		return ""
+	}
+	ratio := float64(w) / float64(h)
+	best := "16:9"
+	bestDiff := math.MaxFloat64
+	for _, r := range happyWanRatios {
+		parts := strings.Split(r, ":")
+		tw, _ := strconv.Atoi(parts[0])
+		th, _ := strconv.Atoi(parts[1])
+		diff := math.Abs(ratio - float64(tw)/float64(th))
+		if diff < bestDiff {
+			bestDiff = diff
+			best = r
+		}
+	}
+	return best
+}
+
 func (a *TaskAdaptor) convertWanRequest(aliReq *AliVideoRequest, req relaycommon.TaskSubmitReq) {
 	aliReq.Input.Prompt = req.Prompt
 	aliReq.Input.ImgURL = req.InputReference
@@ -735,7 +959,7 @@ func (a *TaskAdaptor) convertWanRequest(aliReq *AliVideoRequest, req relaycommon
 		aliReq.Parameters.Duration = req.Duration
 	} else if req.Seconds != "" {
 		seconds, err := strconv.Atoi(req.Seconds)
-		if err != nil {
+		if err == nil {
 			aliReq.Parameters.Duration = seconds
 		}
 	} else {
@@ -955,8 +1179,14 @@ func (a *TaskAdaptor) EstimateBilling(c *gin.Context, info *relaycommon.RelayInf
 		return nil
 	}
 
+	seconds := aliReq.Parameters.Duration
+	// HappyWan 智能时长（-1）：实际时长由模型决定，按名义秒数预扣，
+	// 完成后 AdjustBillingOnComplete 按 usage 实际时长差额结算（仅影响 happywan）。
+	if isHappyWanModel(aliReq.Model) && seconds <= 0 {
+		seconds = happyWanNominalSeconds
+	}
 	otherRatios := map[string]float64{
-		"seconds": float64(aliReq.Parameters.Duration),
+		"seconds": float64(seconds),
 	}
 	ratios, err := ProcessAliOtherRatios(aliReq)
 	if err != nil {
@@ -966,6 +1196,91 @@ func (a *TaskAdaptor) EstimateBilling(c *gin.Context, info *relaycommon.RelayInf
 		otherRatios[k] = v
 	}
 	return otherRatios
+}
+
+// AdjustBillingOnComplete HappyWan 任务成功后按上游 usage 实际时长差额结算（覆写 BaseBilling no-op）。
+// 智能时长（-1）与 edit/extend（输入视频也计费）无法在提交期准确预扣，
+// 这里以轮询返回的 usage.duration（有输入视频时为输入+输出之和）为最终计费时长。
+// 仅影响 happywan 系列；返回值不含渠道价格系数（由 settleTaskBillingOnComplete 统一叠加）。
+// 固定价格模型（PerCallBilling）在轮询结算阶段被整体跳过，保持按次定价语义。
+func (a *TaskAdaptor) AdjustBillingOnComplete(task *model.Task, _ *relaycommon.TaskInfo) int {
+	bc := task.PrivateData.BillingContext
+	if bc == nil || bc.PerCallBilling || task.Status != model.TaskStatusSuccess {
+		return 0
+	}
+	if !isHappyWanModel(bc.OriginModelName) && !isHappyWanModel(task.Properties.UpstreamModelName) {
+		return 0
+	}
+	// task.Data 已被轮询器覆盖为最新上游响应（service/task_polling.go），含 usage
+	var aliResp AliVideoResponse
+	if err := common.Unmarshal(task.Data, &aliResp); err != nil {
+		return 0
+	}
+	// 兼容中转信封：真实响应可能嵌套在 data 字段中（与 ParseTaskResult 一致），
+	// 否则经中转包裹的响应取不到 usage，结算会被静默跳过。
+	if aliResp.Usage == nil {
+		var wrapper struct {
+			Data json.RawMessage `json:"data"`
+		}
+		if err := common.Unmarshal(task.Data, &wrapper); err == nil && len(wrapper.Data) > 0 {
+			var inner AliVideoResponse
+			if err := common.Unmarshal(wrapper.Data, &inner); err == nil && inner.Usage != nil {
+				aliResp = inner
+			}
+		}
+	}
+	if aliResp.Usage == nil {
+		return 0
+	}
+	duration, err := strconv.ParseFloat(string(aliResp.Usage.Duration), 64)
+	if err != nil || duration <= 0 {
+		return 0
+	}
+
+	ratios := make(map[string]float64, len(bc.OtherRatios)+1)
+	for k, v := range bc.OtherRatios {
+		ratios[k] = v
+	}
+	ratios["seconds"] = duration
+	// usage.SR（如 "720"）可解析为已知档位时，替换提交期估算的分辨率倍率
+	if tier, ok := happyWanResolutionTier(string(aliResp.Usage.SR)); ok {
+		for k := range ratios {
+			if strings.HasPrefix(k, "resolution-") {
+				delete(ratios, k)
+			}
+		}
+		ratios["resolution-"+tier] = happyWanResolutionRatios[tier]
+	}
+
+	// 与提交期预扣公式一致（relay/helper/price.go ModelPriceHelperPerCall 倍率模式）：
+	// base = modelRatio/2 × QuotaPerUnit × groupRatio，再乘各附加倍率。
+	// 按键排序固定乘法顺序，避免 map 遍历随机性导致浮点舍入差异。
+	quota := bc.ModelRatio / 2 * common.QuotaPerUnit * bc.GroupRatio
+	keys := make([]string, 0, len(ratios))
+	for k := range ratios {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		quota *= ratios[k]
+	}
+	if quota <= 0 {
+		return 0
+	}
+	return int(quota)
+}
+
+// happyWanResolutionTier 将 usage.SR（数字如 "720" 或档位如 "720P"）归一为已知计费档位。
+func happyWanResolutionTier(sr string) (string, bool) {
+	sr = strings.ToUpper(strings.TrimSpace(sr))
+	if sr == "" {
+		return "", false
+	}
+	if !strings.HasSuffix(sr, "P") {
+		sr += "P"
+	}
+	_, ok := happyWanResolutionRatios[sr]
+	return sr, ok
 }
 
 // DoRequest delegates to common helper

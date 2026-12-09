@@ -17,7 +17,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { describe, it, expect } from 'vitest'
-import { getVideoResolutions, VIDEO_RESOLUTIONS } from './constants'
+import {
+  getVideoDurationMax,
+  getVideoImageMax,
+  getVideoResolutions,
+  VIDEO_DURATION_MAX,
+  VIDEO_IMAGE_MAX,
+  VIDEO_RESOLUTIONS,
+} from './constants'
 
 describe('getVideoResolutions', () => {
   it('MiniMax 模型仅支持 768P / 2K（大小写与命名空间变体均命中）', () => {
@@ -42,5 +49,38 @@ describe('getVideoResolutions', () => {
     expect(getVideoResolutions('wan3.0-video')).toEqual(defaults)
     expect(getVideoResolutions('viduq2')).toEqual(defaults)
     expect(getVideoResolutions('')).toEqual(defaults)
+  })
+
+  it('HappyWan 使用通用档位 480P / 720P / 1080P', () => {
+    const defaults = VIDEO_RESOLUTIONS.map((r) => r.value)
+    expect(getVideoResolutions('happywan')).toEqual(defaults)
+    expect(getVideoResolutions('happywan-prime-us')).toEqual(defaults)
+  })
+})
+
+describe('getVideoDurationMax', () => {
+  it('HappyWan 支持最长 45 秒（大小写与变体均命中）', () => {
+    expect(getVideoDurationMax('happywan')).toBe(45)
+    expect(getVideoDurationMax('happywan-prime')).toBe(45)
+    expect(getVideoDurationMax('HappyWan-Prime-US')).toBe(45)
+  })
+
+  it('其他模型返回通用上限', () => {
+    expect(getVideoDurationMax('wan3.0-video')).toBe(VIDEO_DURATION_MAX)
+    expect(getVideoDurationMax('happyhorse-1.0-t2v')).toBe(VIDEO_DURATION_MAX)
+    expect(getVideoDurationMax('')).toBe(VIDEO_DURATION_MAX)
+  })
+})
+
+describe('getVideoImageMax', () => {
+  it('HappyWan 参考图最多 50 张', () => {
+    expect(getVideoImageMax('happywan')).toBe(50)
+    expect(getVideoImageMax('happywan-prime')).toBe(50)
+  })
+
+  it('其他模型返回通用上限', () => {
+    expect(getVideoImageMax('wan3.0-video')).toBe(VIDEO_IMAGE_MAX)
+    expect(getVideoImageMax('MiniMax/MiniMax-H3')).toBe(VIDEO_IMAGE_MAX)
+    expect(getVideoImageMax('')).toBe(VIDEO_IMAGE_MAX)
   })
 })
