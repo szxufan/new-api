@@ -27,12 +27,15 @@ interface VideoResultProps {
   result: VideoResponse | null
   error: string | null
   onDownload?: (url: string) => void
+  /** 下载 HappyWan return_last_frame 返回的尾帧图 */
+  onDownloadLastFrame?: (url: string) => void
 }
 
 export function VideoResult({
   result,
   error,
   onDownload,
+  onDownloadLastFrame,
 }: VideoResultProps) {
   const { t } = useTranslation()
 
@@ -58,6 +61,7 @@ export function VideoResult({
   }
 
   const url = result.metadata?.url
+  const lastFrameUrl = result.metadata?.last_frame_url
 
   if (result.status === 'failed') {
     return (
@@ -111,6 +115,38 @@ export function VideoResult({
           {t('Open in new tab')}
         </Button>
       </div>
+
+      {/* HappyWan 开启 Return last frame 时，上游额外返回一张无水印尾帧 */}
+      {lastFrameUrl && (
+        <div className='space-y-2'>
+          <p className='text-muted-foreground text-xs'>{t('Last frame')}</p>
+          <div className='flex items-start gap-3'>
+            <a
+              href={lastFrameUrl}
+              target='_blank'
+              rel='noreferrer'
+              className='shrink-0'
+            >
+              <img
+                src={lastFrameUrl}
+                alt={t('Last frame')}
+                className='bg-muted max-h-48 rounded-lg border'
+              />
+            </a>
+            {onDownloadLastFrame && (
+              <Button
+                type='button'
+                variant='outline'
+                size='sm'
+                onClick={() => onDownloadLastFrame(lastFrameUrl)}
+              >
+                <DownloadIcon className='size-4' aria-hidden='true' />
+                {t('Download')}
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   )
 }

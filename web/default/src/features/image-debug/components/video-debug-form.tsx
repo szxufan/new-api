@@ -26,23 +26,40 @@ import {
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Textarea } from '@/components/ui/textarea'
 import { ModelSelector, GroupSelector } from '@/components/model-group-selector'
 import {
+  HAPPYWAN_AUDIO_URL_SCHEMES,
+  HAPPYWAN_REFERENCE_AUDIO_MAX,
+  HAPPYWAN_REFERENCE_VIDEO_MAX,
+  HAPPYWAN_TASK_TYPES,
+  HAPPYWAN_TASK_TYPE_HINTS,
+  HAPPYWAN_VIDEO_URL_SCHEMES,
   PROMPT_MAX_LENGTH,
   VIDEO_DURATION_MIN,
+  VIDEO_DURATION_SMART,
   VIDEO_GENERATION_MODES,
-  VIDEO_RATIOS,
+  VIDEO_OUTPUT_FORMATS,
   getVideoDurationMax,
   getVideoImageMax,
+  getVideoRatios,
   getVideoResolutions,
+  isHappyWanModel,
 } from '../constants'
 import { fileToDataUrl } from '../lib/file-utils'
-import type { GroupOption, ModelOption, VideoDebugFormState } from '../types'
+import { validateHappyWan } from '../lib/video-payload'
+import type {
+  GroupOption,
+  HappyWanTaskType,
+  ModelOption,
+  VideoDebugFormState,
+} from '../types'
 import { PromptOptimizer } from './prompt-optimizer'
+import { UrlListInput } from './url-list-input'
 
 interface VideoDebugFormProps {
   state: VideoDebugFormState
@@ -69,7 +86,36 @@ export function VideoDebugForm({
   const [fileError, setFileError] = useState<string | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
 
-  const canSubmit = state.prompt.trim().length > 0 && state.model !== ''
+  const durationMax = getVideoDurationMax(state.model)
+
+  // HappyWan 专属参数：仅该模型族展示对应控件并参与校验
+  const isHappyWan = isHappyWanModel(state.model)
+  const isEdit = isHappyWan && state.referenceTaskType === 'edit'
+  // edit / extend 以参考视频为输入：图片不参与，宽高比被上游锁定为 adaptive
+  const videoInputTask =
+    isHappyWan && (isEdit || state.referenceTaskType === 'extend')
+  // 上游约束：edit 的时长必须 -1（智能时长）
+  const durationLocked = isEdit
+  const validationError = isHappyWan ? validateHappyWan(state) : null
+
+  const canSubmit =
+    state.prompt.trim().length > 0 && state.model !== '' && !validationError
+
+  const handleTaskTypeChange = (value: HappyWanTaskType) => {
+    const patch: Partial<VideoDebugFormState> = { referenceTaskType: value }
+    if (value === 'edit' || value === 'extend') {
+      patch.ratio = ''
+    }
+    if (value === 'edit') {
+      patch.duration = VIDEO_DURATION_SMART
+    }
+    onStateChange(patch)
+  }
+
+  const handleOutputFormatChange = (value: string) =>
+    onStateChange({
+      outputFormat: value as VideoDebugFormState['outputFormat'],
+    })
 
   const handleFilesSelected = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return
@@ -184,6 +230,38 @@ export function VideoDebugForm({
         {fileError && <p className='text-destructive text-xs'>{fileError}</p>}
       </div>
 
+      {/* HappyWan 参考视频 / 参考音频：上游对视频只接受公网地址，故用地址输入而非上传 */}
+      {isHappyWan && (
+        <>
+          <UrlListInput
+            id='video-debug-reference-videos'
+            label={t('Reference Videos (URL, optional)')}
+            hint={t('Up to {{max}} public URLs (mp4/mov, 2-45s each).', {
+              max: HAPPYWAN_REFERENCE_VIDEO_MAX,
+            })}
+            value={state.referenceVideos}
+            onChange={(referenceVideos) => onStateChange({ referenceVideos })}
+            max={HAPPYWAN_REFERENCE_VIDEO_MAX}
+            allowedSchemes={HAPPYWAN_VIDEO_URL_SCHEMES}
+            placeholder='https://example.com/video.mp4'
+            disabled={isSubmitting}
+          />
+          <UrlListInput
+            id='video-debug-reference-audios'
+            label={t('Reference Audio (URL, optional)')}
+            hint={t('Up to {{max}} URLs or data URIs (wav/mp3, 2-45s each).', {
+              max: HAPPYWAN_REFERENCE_AUDIO_MAX,
+            })}
+            value={state.referenceAudios}
+            onChange={(referenceAudios) => onStateChange({ referenceAudios })}
+            max={HAPPYWAN_REFERENCE_AUDIO_MAX}
+            allowedSchemes={HAPPYWAN_AUDIO_URL_SCHEMES}
+            placeholder='https://example.com/voice.mp3'
+            disabled={isSubmitting}
+          />
+        </>
+      )}
+
       {/* Prompt */}
       <div className='space-y-2'>
         <div className='flex flex-wrap items-center justify-between gap-2'>
@@ -212,6 +290,31 @@ export function VideoDebugForm({
 
       {/* 参数 */}
       <div className='grid grid-cols-2 gap-3'>
+        {/* HappyWan：任务类型放在首位——它决定了下方哪些素材与参数可用 */}
+        {isHappyWan && (
+          <div className='space-y-2'>
+            <Label htmlFor='video-debug-task-type'>{t('Task Type')}</Label>
+            <NativeSelect
+              id='video-debug-task-type'
+              className='w-full'
+              value={state.referenceTaskType}
+              onChange={(e) =>
+                handleTaskTypeChange(e.target.value as HappyWanTaskType)
+              }
+              disabled={isSubmitting}
+            >
+              {HAPPYWAN_TASK_TYPES.map((type) => (
+                <NativeSelectOption key={type.value} value={type.value}>
+                  {t(type.label)}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+            <p className='text-muted-foreground text-xs'>
+              {t(HAPPYWAN_TASK_TYPE_HINTS[state.referenceTaskType])}
+            </p>
+          </div>
+        )}
+
         <div className='space-y-2'>
           <Label>{t('Generation Mode')}</Label>
           <NativeSelect
@@ -222,7 +325,7 @@ export function VideoDebugForm({
                 generationMode: e.target.value as VideoDebugFormState['generationMode'],
               })
             }
-            disabled={isSubmitting}
+            disabled={isSubmitting || videoInputTask}
           >
             {VIDEO_GENERATION_MODES.map((mode) => (
               <NativeSelectOption
@@ -235,7 +338,8 @@ export function VideoDebugForm({
             ))}
           </NativeSelect>
           <p className='text-muted-foreground text-xs'>
-            {state.generationMode === 'text2video' && state.images.length > 0
+            {(state.generationMode === 'text2video' || videoInputTask) &&
+            state.images.length > 0
               ? t('Uploaded images will be ignored in this mode.')
               : t(
                   'Explicit modes use unified media keys; auto infers from image count.'
@@ -249,9 +353,9 @@ export function VideoDebugForm({
             className='w-full'
             value={state.ratio}
             onChange={(e) => onStateChange({ ratio: e.target.value })}
-            disabled={isSubmitting}
+            disabled={isSubmitting || videoInputTask}
           >
-            {VIDEO_RATIOS.map((ratio) => (
+            {getVideoRatios(state.model).map((ratio) => (
               <NativeSelectOption
                 key={ratio.value || 'adaptive'}
                 value={ratio.value}
@@ -283,7 +387,7 @@ export function VideoDebugForm({
           <Input
             type='number'
             min={VIDEO_DURATION_MIN}
-            max={getVideoDurationMax(state.model)}
+            max={durationMax}
             step={1}
             value={state.duration}
             onChange={(e) =>
@@ -294,13 +398,79 @@ export function VideoDebugForm({
                     : Number(e.target.value) || 0,
               })
             }
-            disabled={isSubmitting}
+            disabled={isSubmitting || durationLocked}
           />
           <p className='text-muted-foreground text-xs'>
-            {t('2-30 seconds, or -1 for smart duration.')}
+            {t('{{min}}-{{max}} seconds, or -1 for smart duration.', {
+              min: VIDEO_DURATION_MIN,
+              max: durationMax,
+            })}
           </p>
         </div>
+
+        {isHappyWan && (
+          <div className='space-y-2'>
+            <Label htmlFor='video-debug-output-format'>
+              {t('Output Format')}
+            </Label>
+            <NativeSelect
+              id='video-debug-output-format'
+              className='w-full'
+              value={state.outputFormat}
+              onChange={(e) => handleOutputFormatChange(e.target.value)}
+              disabled={isSubmitting}
+            >
+              {VIDEO_OUTPUT_FORMATS.map((format) => (
+                <NativeSelectOption key={format} value={format}>
+                  {format.toUpperCase()}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          </div>
+        )}
       </div>
+
+      {/* HappyWan 开关：均与上游默认值对齐，勾选状态即最终行为 */}
+      {isHappyWan && (
+        <div className='flex flex-wrap items-center gap-x-6 gap-y-2'>
+          <label className='flex items-center gap-2 text-sm'>
+            <Checkbox
+              checked={state.audio}
+              onCheckedChange={(checked) =>
+                onStateChange({ audio: checked === true })
+              }
+              disabled={isSubmitting}
+            />
+            {t('Audio')}
+          </label>
+          <label className='flex items-center gap-2 text-sm'>
+            <Checkbox
+              checked={state.watermark}
+              onCheckedChange={(checked) =>
+                onStateChange({ watermark: checked === true })
+              }
+              disabled={isSubmitting}
+            />
+            {t('Watermark')}
+          </label>
+          <label className='flex items-center gap-2 text-sm'>
+            <Checkbox
+              checked={state.returnLastFrame}
+              onCheckedChange={(checked) =>
+                onStateChange({ returnLastFrame: checked === true })
+              }
+              disabled={isSubmitting}
+            />
+            {t('Return last frame')}
+          </label>
+        </div>
+      )}
+
+      {validationError && (
+        <p className='text-destructive text-sm' role='alert'>
+          {t(validationError)}
+        </p>
+      )}
 
       {/* 提交 */}
       <div className='flex items-center gap-2'>

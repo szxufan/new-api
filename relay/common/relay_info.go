@@ -829,6 +829,7 @@ type TaskInfo struct {
 	Status           string `json:"status"`
 	Reason           string `json:"reason,omitempty"`
 	Url              string `json:"url,omitempty"`
+	LastFrameURL     string `json:"last_frame_url,omitempty"` // 任务成功后附带的尾帧图（如 HappyWan 开启 return_last_frame），无则留空
 	RemoteUrl        string `json:"remote_url,omitempty"`
 	Progress         string `json:"progress,omitempty"`
 	CompletionTokens int    `json:"completion_tokens,omitempty"` // 用于按倍率计费

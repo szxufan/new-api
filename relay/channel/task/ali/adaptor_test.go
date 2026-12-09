@@ -507,6 +507,68 @@ func TestConvertToOpenAIVideo_Success(t *testing.T) {
 	}
 }
 
+// TestParseTaskResult_LastFrameURL HappyWan 开启 return_last_frame 时，上游在
+// output.last_frame_url 返回无水印尾帧，需带入 TaskInfo 供轮询器持久化。
+func TestParseTaskResult_LastFrameURL(t *testing.T) {
+	adaptor := &TaskAdaptor{}
+
+	result, err := adaptor.ParseTaskResult([]byte(`{"output":{"task_id":"t1","task_status":"SUCCEEDED","video_url":"https://example.com/v.mp4","last_frame_url":"https://example.com/last.jpg"}}`))
+	if err != nil {
+		t.Fatalf("ParseTaskResult failed: %v", err)
+	}
+	if result.LastFrameURL != "https://example.com/last.jpg" {
+		t.Errorf("last_frame_url mismatch: got %q", result.LastFrameURL)
+	}
+
+	// 未开启 return_last_frame：字段缺省为空
+	result, err = adaptor.ParseTaskResult([]byte(`{"output":{"task_id":"t2","task_status":"SUCCEEDED","video_url":"https://example.com/v.mp4"}}`))
+	if err != nil {
+		t.Fatalf("ParseTaskResult failed: %v", err)
+	}
+	if result.LastFrameURL != "" {
+		t.Errorf("last_frame_url should be empty, got %q", result.LastFrameURL)
+	}
+}
+
+// TestConvertToOpenAIVideo_LastFrameURL 尾帧地址经 metadata.last_frame_url 透出；无尾帧时不输出该键。
+func TestConvertToOpenAIVideo_LastFrameURL(t *testing.T) {
+	adaptor := &TaskAdaptor{}
+	task := &model.Task{
+		TaskID:     "task_test_last_frame",
+		Status:     model.TaskStatusSuccess,
+		Properties: model.Properties{OriginModelName: "happywan"},
+	}
+	task.PrivateData.ResultURL = "https://example.com/result.mp4"
+	task.PrivateData.LastFrameURL = "https://example.com/last.jpg"
+
+	body, err := adaptor.ConvertToOpenAIVideo(task)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	var openAIResp dto.OpenAIVideo
+	if err := common.Unmarshal(body, &openAIResp); err != nil {
+		t.Fatalf("unmarshal response failed: %v", err)
+	}
+	lastFrameURL, _ := openAIResp.Metadata["last_frame_url"].(string)
+	if lastFrameURL != "https://example.com/last.jpg" {
+		t.Errorf("metadata last_frame_url mismatch: got %q", lastFrameURL)
+	}
+
+	task.PrivateData.LastFrameURL = ""
+	body, err = adaptor.ConvertToOpenAIVideo(task)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	// 必须用新变量：向已有结构体反序列化会保留 map 中的旧键
+	var noFrameResp dto.OpenAIVideo
+	if err := common.Unmarshal(body, &noFrameResp); err != nil {
+		t.Fatalf("unmarshal response failed: %v", err)
+	}
+	if _, ok := noFrameResp.Metadata["last_frame_url"]; ok {
+		t.Errorf("metadata.last_frame_url should be omitted when empty, got %v", noFrameResp.Metadata["last_frame_url"])
+	}
+}
+
 func TestConvertToOpenAIVideo_InProgress(t *testing.T) {
 	task := &model.Task{
 		TaskID:     "task_test_002",

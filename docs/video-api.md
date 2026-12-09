@@ -194,7 +194,7 @@ curl -X POST https://your.domain/v1/videos \
 | `created_at` | int64 | 创建时间（unix 秒） |
 | `completed_at` | int64 | 完成时间 |
 | `error` | object | 失败信息 `{code, message}` |
-| `metadata` | object | 结果元数据（含视频地址等，渠道相关） |
+| `metadata` | object | 结果元数据：`url`（视频地址）；渠道附带尾帧时另含 `last_frame_url`（如百炼 HappyWan 开启 `return_last_frame`） |
 
 ```bash
 curl https://your.domain/v1/videos/task_20260829_abcd1234 \

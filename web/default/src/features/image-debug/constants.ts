@@ -16,6 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import type { HappyWanTaskType, VideoOutputFormat } from './types'
+
 // API 端点
 export const API_ENDPOINTS = {
   IMAGES_GENERATIONS: '/pg/images/generations',
@@ -90,7 +92,15 @@ export const PROMPT_MAX_LENGTH = 4000
 // 视频调试常量
 // ============================================================================
 
-/** 万相3.0 等支持自定义宽高比；'' 表示 adaptive（模型自动推荐） */
+/** HappyWan 模型族匹配：happywan / happywan-prime / happywan-prime-us（与后端 isHappyWanModel 同规则）。
+ * 声明须先于下方各规则数组：它们在模块初始化时即读取该正则。 */
+const HAPPYWAN_PATTERN = /happywan/i
+
+export function isHappyWanModel(model: string): boolean {
+  return HAPPYWAN_PATTERN.test(model)
+}
+
+/** 通用宽高比；'' 表示 adaptive（模型自动推荐） */
 export const VIDEO_RATIOS = [
   { label: 'Adaptive', value: '' },
   { label: '16:9', value: '16:9' },
@@ -99,6 +109,19 @@ export const VIDEO_RATIOS = [
   { label: '4:3', value: '4:3' },
   { label: '3:4', value: '3:4' },
 ] as const
+
+type VideoRatio = { label: string; value: string }
+
+/** 21:9 仅部分模型族支持（HappyWan），不进通用列表，避免下发给不支持的比例 */
+const VIDEO_RATIO_21_9: VideoRatio = { label: '21:9', value: '21:9' }
+
+/** 返回所选模型支持的宽高比列表；'' 表示 adaptive。 */
+export function getVideoRatios(model: string): readonly VideoRatio[] {
+  if (isHappyWanModel(model)) {
+    return [VIDEO_RATIOS[0], VIDEO_RATIO_21_9, ...VIDEO_RATIOS.slice(1)]
+  }
+  return VIDEO_RATIOS
+}
 
 export const VIDEO_RESOLUTIONS = [
   { label: '480P', value: '480P' },
@@ -162,7 +185,7 @@ export const VIDEO_IMAGE_MAX = 3
 export const VIDEO_DURATION_MAX_RULES: {
   pattern: RegExp
   max: number
-}[] = [{ pattern: /happywan/i, max: 45 }]
+}[] = [{ pattern: HAPPYWAN_PATTERN, max: 45 }]
 
 /** 返回所选模型支持的时长上限（无匹配规则时返回通用上限）。 */
 export function getVideoDurationMax(model: string): number {
@@ -179,7 +202,7 @@ export function getVideoDurationMax(model: string): number {
 export const VIDEO_IMAGE_MAX_RULES: {
   pattern: RegExp
   max: number
-}[] = [{ pattern: /happywan/i, max: 50 }]
+}[] = [{ pattern: HAPPYWAN_PATTERN, max: 50 }]
 
 /** 返回所选模型允许上传的图片数量上限（无匹配规则时返回通用上限）。 */
 export function getVideoImageMax(model: string): number {
@@ -190,6 +213,54 @@ export function getVideoImageMax(model: string): number {
   }
   return VIDEO_IMAGE_MAX
 }
+
+// ============================================================================
+// HappyWan 专属参数（百炼全能参考视频，后端 relay/channel/task/ali 的
+// convertHappyWanRequest 分支；详见 docs/ali-bailian-happywan-video.md）
+// ============================================================================
+
+/** 参考视频数量上限（上游：视频仅支持公网 URL） */
+export const HAPPYWAN_REFERENCE_VIDEO_MAX = 10
+/** 参考音频数量上限（上游：音频支持 URL 与 Base64 data URI） */
+export const HAPPYWAN_REFERENCE_AUDIO_MAX = 10
+
+/** 参考视频可用地址前缀（不区分大小写） */
+export const HAPPYWAN_VIDEO_URL_SCHEMES = ['http://', 'https://', 'oss://']
+/** 参考音频可用地址前缀：比视频多 Base64 data URI */
+export const HAPPYWAN_AUDIO_URL_SCHEMES = [
+  'http://',
+  'https://',
+  'oss://',
+  'data:',
+]
+
+export const DEFAULT_HAPPYWAN_TASK_TYPE: HappyWanTaskType = 'auto'
+/** 上游 audio 默认开启 */
+export const DEFAULT_HAPPYWAN_AUDIO = true
+/** 上游 output_format 默认 mp4 */
+export const DEFAULT_VIDEO_OUTPUT_FORMAT: VideoOutputFormat = 'mp4'
+
+/** 任务类型选项（label 为 i18n 键），对应上游 parameters.reference_task_type */
+export const HAPPYWAN_TASK_TYPES: {
+  label: string
+  value: HappyWanTaskType
+}[] = [
+  { label: 'Auto', value: 'auto' },
+  { label: 'Reference-based generation', value: 'reference' },
+  { label: 'Video edit', value: 'edit' },
+  { label: 'Video extend', value: 'extend' },
+]
+
+/** 各任务类型说明（i18n 键） */
+export const HAPPYWAN_TASK_TYPE_HINTS: Record<HappyWanTaskType, string> = {
+  auto: 'The model decides the task type from the input material.',
+  reference: 'Generate from reference images, videos or audio.',
+  edit: 'Edit one reference video. Aspect ratio is adaptive and duration is smart.',
+  extend: 'Extend reference videos. Aspect ratio is adaptive.',
+}
+
+/** 输出格式选项（技术标识符，不翻译） */
+export const VIDEO_OUTPUT_FORMATS: VideoOutputFormat[] = ['mp4', 'mov']
 
 /** 任务轮询间隔（毫秒） */
 export const VIDEO_POLL_INTERVAL_MS = 3000

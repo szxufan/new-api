@@ -18,12 +18,15 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { describe, it, expect } from 'vitest'
 import {
-  getVideoDurationMax,
-  getVideoImageMax,
-  getVideoResolutions,
   VIDEO_DURATION_MAX,
   VIDEO_IMAGE_MAX,
+  VIDEO_RATIOS,
   VIDEO_RESOLUTIONS,
+  getVideoDurationMax,
+  getVideoImageMax,
+  getVideoRatios,
+  getVideoResolutions,
+  isHappyWanModel,
 } from './constants'
 
 describe('getVideoResolutions', () => {
@@ -82,5 +85,44 @@ describe('getVideoImageMax', () => {
     expect(getVideoImageMax('wan3.0-video')).toBe(VIDEO_IMAGE_MAX)
     expect(getVideoImageMax('MiniMax/MiniMax-H3')).toBe(VIDEO_IMAGE_MAX)
     expect(getVideoImageMax('')).toBe(VIDEO_IMAGE_MAX)
+  })
+})
+
+describe('isHappyWanModel', () => {
+  it('匹配 happywan 全系列（大小写不敏感）', () => {
+    expect(isHappyWanModel('happywan')).toBe(true)
+    expect(isHappyWanModel('happywan-prime')).toBe(true)
+    expect(isHappyWanModel('HappyWan-Prime-US')).toBe(true)
+  })
+
+  it('不匹配其他模型族', () => {
+    expect(isHappyWanModel('happyhorse-1.0-t2v')).toBe(false)
+    expect(isHappyWanModel('wan3.0-video')).toBe(false)
+    expect(isHappyWanModel('MiniMax/MiniMax-H3')).toBe(false)
+    expect(isHappyWanModel('')).toBe(false)
+  })
+})
+
+describe('getVideoRatios', () => {
+  it('HappyWan 在 adaptive 之后额外提供 21:9', () => {
+    expect(getVideoRatios('happywan').map((r) => r.value)).toEqual([
+      '',
+      '21:9',
+      '16:9',
+      '9:16',
+      '1:1',
+      '4:3',
+      '3:4',
+    ])
+    expect(getVideoRatios('happywan-prime-us').map((r) => r.value)).toContain(
+      '21:9'
+    )
+  })
+
+  it('其他模型返回通用比例，不含 21:9', () => {
+    expect(getVideoRatios('wan3.0-video').map((r) => r.value)).toEqual(
+      VIDEO_RATIOS.map((r) => r.value)
+    )
+    expect(getVideoRatios('')).toEqual(VIDEO_RATIOS)
   })
 })

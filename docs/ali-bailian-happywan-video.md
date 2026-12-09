@@ -33,6 +33,7 @@ HappyWan 是阿里云百炼（Model Studio）的**全能参考视频生成模型
 | 提交响应 | `output.task_id` / `output.task_status`，失败为顶层 `code` / `message` | `AliVideoResponse` + `DoResponse` |
 | 状态枚举 | `PENDING` / `RUNNING` / `SUCCEEDED` / `FAILED` / `CANCELED` / `UNKNOWN` | `ParseTaskResult` + `convertAliStatus` |
 | 结果地址 | `output.video_url`（MP4/H.264 直链） | `TaskInfo.Url` |
+| 尾帧 | `output.last_frame_url`（仅开启 `return_last_frame` 时返回） | `TaskInfo.LastFrameURL` → 查询接口 `metadata.last_frame_url` |
 | OpenAI 转换 | — | `ConvertToOpenAIVideo` |
 
 ## 与万相3.0 的差异
@@ -123,7 +124,7 @@ edit / extend **只能**经 metadata 显式指定（模型名不编码模式，�
 
 HappyWan 未文档化的参数**一律不设置**（依赖 `omitempty` 省略）：`parameters.size`、`parameters.prompt_extend`、`parameters.seed`、`input.img_url`、`input.first_frame_url`、`input.last_frame_url`、`input.audio_url`、`input.negative_prompt`、`input.template`、`input.video_url`。
 
-`audio`（默认 true）、`watermark`（默认 false）、`return_last_frame`（默认 false）、`output_format`（默认 mp4）未指定时不输出，与上游默认一致；可经 `metadata.parameters.*` 显式指定。
+`audio`（默认 true）、`watermark`（默认 false）、`return_last_frame`（默认 false）、`output_format`（默认 mp4）未指定时不输出，与上游默认一致；可经 `metadata.parameters.*` 显式指定。开启 `return_last_frame` 后，任务成功时查询接口的 `metadata` 另含 `last_frame_url`。
 
 `prompt` **不做截断**：超过 25000 字符交由上游报错，避免静默篡改用户输入。
 
@@ -182,14 +183,44 @@ HappyWan 未文档化的参数**一律不设置**（依赖 `omitempty` 省略）
 
 `convertWanRequest`（wan2.x 兜底分支）的 `req.Seconds` 解析 `if err != nil` 写反，导致合法 `seconds` 字符串被忽略、解析失败才赋值。已修正为 `err == nil`（`TestConvertWanRequest_SecondsParsing` 回归锚点）。
 
+## 视频调试台
+
+`/image-debug` 的视频 Tab 为 HappyWan 的参数逐项提供了专用控件，仅在所选模型属于 HappyWan 系列时出现，其余模型的界面与请求体不变：
+
+| 参数 | 控件 | 位置 | 说明 |
+|---|---|---|---|
+| `reference_task_type` | 「任务类型」下拉（自动 / 参考生视频 / 视频编辑 / 视频延长） | 参数区首位 | 选「视频编辑」「视频延长」时宽高比自动置为 adaptive 并锁定；视频编辑同时把时长置为 -1 并锁定 |
+| `reference_video` | 「参考视频」地址列表 | 图片上传区下方 | 回车 / 失焦 / 按钮添加，去重，上限 10；仅接受 `http(s)://`、`oss://` |
+| `reference_audio` | 「参考音频」地址列表 | 图片上传区下方 | 同上，上限 10，另接受 `data:` URI |
+| `audio` | 「音频」复选框（默认勾选） | 参数区下方 | 取消勾选才下发 `audio: false` |
+| `watermark` | 「水印」复选框 | 参数区下方 | 勾选才下发 `watermark: true` |
+| `return_last_frame` | 「返回尾帧」复选框 | 参数区下方 | 勾选才下发；任务完成后结果区显示尾帧并可下载 |
+| `output_format` | 「输出格式」下拉（MP4 / MOV） | 参数区 | 选 MOV 才下发，下载文件的扩展名随之变化 |
+| `ratio: 21:9` | 「宽高比」下拉新增 21:9 | 参数区 | 仅 HappyWan 出现该选项 |
+| `duration` | 上限放宽到 45 秒，提示文字随模型变化 | 参数区 | |
+
+每项只在与上游默认值不同时才写入请求体（如 `audio` 上游默认开启，只有取消勾选才发送 `audio: false`），因此默认状态下调试台发出的请求与直接调用 API 一致。
+
+素材组合不满足上游约束时，「生成」按钮禁用并给出原因，不会把非法组合发给上游：
+
+- 视频编辑：有且仅有一个参考视频，不支持参考音频
+- 视频延长：至少一个参考视频，不支持参考音频
+- 参考生视频：必须有参考图 / 参考视频 / 参考音频（首帧不算）
+- 首尾帧与参考视频 / 参考音频互斥
+
+视频编辑与视频延长以参考视频为输入，已上传的图片不参与（界面会提示）。从 HappyWan 切到其他模型时，超出该模型范围的宽高比、时长与图片数会自动收敛。
+
+**前提：模型需先带 `openai-video` 端点。** 视频 Tab 只列出支持 `openai-video` 端点的模型，而阿里渠道的端点推断默认只给 `openai`（`common/endpoint_type.go` 仅对 Sora 渠道自动分配视频端点）。需先在「模型管理」中为 HappyWan 模型配置端点 `openai-video`，模型才会出现在调试台的下拉里。这是所有非 Sora 渠道视频模型的既有约定（同 `docs/minimax-video-h3-v2.md`）。
+
 ## 已知限制
 
 1. **prompt 必填**：共享校验层 `ValidateMultipartDirect` 要求 prompt 非空，比上游「prompt 与 media 至少填一个」更严格。纯素材无提示词的请求会被 400 拒绝。
-2. **前端调试台无 `21:9` 选项**：通用比例列表未含 21:9，API 客户端可经 `size: "21:9"` 或 `metadata.parameters.ratio` 使用。时长上限（45 秒）与图片上限（50 张）已按模型族适配（`getVideoDurationMax` / `getVideoImageMax`）。
-3. **万相3.0 智能时长少计费现状不在本次范围**：wan3.0 的 `-1` 仍被 `AddOtherRatio` 丢弃（按 1 秒计费且无结算），结算机制仅对 happywan 生效。
-4. `task_id` 与结果 URL 均 **24 小时有效**，超时后查询返回 `UNKNOWN`，需及时转存。
-5. 查询接口默认 RPS 为 20；本项目后台轮询间隔 15 秒且渠道内任务间 sleep 1 秒，正常不会触限。
-6. 模型需先在百炼控制台开通并授权，且模型、Endpoint URL、API Key 必须同地域。
+2. **调试台提示词上限 4000 字符**：调试台对所有视频模型统一限制提示词长度，低于上游的 25000；更长的提示词请经 API 调用。
+3. **调试台的参考视频 / 参考音频只支持地址输入**：上游对视频只接受公网地址，故未提供文件上传；音频虽支持 Base64，为与视频保持一致也用地址输入（可直接填 `data:` URI）。
+4. **万相3.0 智能时长少计费现状不在本次范围**：wan3.0 的 `-1` 仍被 `AddOtherRatio` 丢弃（按 1 秒计费且无结算），结算机制仅对 happywan 生效。
+5. `task_id` 与结果 URL 均 **24 小时有效**，超时后查询返回 `UNKNOWN`，需及时转存。
+6. 查询接口默认 RPS 为 20；本项目后台轮询间隔 15 秒且渠道内任务间 sleep 1 秒，正常不会触限。
+7. 模型需先在百炼控制台开通并授权，且模型、Endpoint URL、API Key 必须同地域。
 
 ## 部署配置
 
@@ -201,7 +232,7 @@ https://{WorkspaceId}.{region}.maas.aliyuncs.com
 
 地域含 `cn-beijing`、`ap-southeast-1`、`ap-northeast-1`、`eu-central-1`、`us-east-1`、`cn-hongkong`。`{WorkspaceId}` 为百炼业务空间 ID。渠道密钥填该地域的 DashScope API Key。
 
-渠道模型列表中登记 `happywan` / `happywan-prime` / `happywan-prime-us`（已加入 `relay/channel/task/ali/constants.go` 的 `ModelList`），并**建议配置倍率价格**以启用实际时长差额结算（见「计费」）。
+渠道模型列表中登记 `happywan` / `happywan-prime` / `happywan-prime-us`（已加入 `relay/channel/task/ali/constants.go` 的 `ModelList`），并**建议配置倍率价格**以启用实际时长差额结算（见「计费」）。若要在视频调试台中使用，还需为模型配置 `openai-video` 端点（见「视频调试台」）。
 
 ## 验证方式
 
@@ -261,4 +292,18 @@ curl -X POST http://localhost:3000/v1/videos \
 go test ./relay/channel/task/ali/... -run HappyWan -v
 ```
 
-覆盖：模型识别（大小写/变体）、文生默认值（1080P / -1 / 无 prompt_extend）、单图首帧与 input_reference 归一、多图参考 + reference_task_type、具名首尾帧、混合参考素材（图/视频/音频）、互斥降级、数量上限截断（50/10/10）、edit/extend 约束、size 映射（21:9/像素/档位）、时长归一表、metadata 逃生通道（含 return_last_frame 显式 false）、分支路由与模型映射、metadata 改写 model 被拒、计费档位、智能时长名义预扣（及非 happywan 不受影响）、完成期结算（实际用量/小数秒/SR 换档/无 usage/按次计费/非 happywan/失败态/模型映射）。
+覆盖：模型识别（大小写/变体）、文生默认值（1080P / -1 / 无 prompt_extend）、单图首帧与 input_reference 归一、多图参考 + reference_task_type、具名首尾帧、混合参考素材（图/视频/音频）、互斥降级、数量上限截断（50/10/10）、edit/extend 约束、size 映射（21:9/像素/档位）、时长归一表、metadata 逃生通道（含 return_last_frame 显式 false）、分支路由与模型映射、metadata 改写 model 被拒、计费档位、智能时长名义预扣（及非 happywan 不受影响）、完成期结算（实际用量/小数秒/SR 换档/中转信封/无 usage/按次计费/非 happywan/失败态/模型映射）、尾帧地址的解析与透出。
+
+轮询层持久化尾帧地址的用例在 `service/task_polling_record_test.go`：
+
+```bash
+go test ./service/ -run TestUpdateVideoSingleTaskPersistsLastFrameURL -v
+```
+
+前端调试台（`cd web/default` 后执行）：
+
+```bash
+bun run test -- src/features/image-debug
+```
+
+覆盖：模型族判定、宽高比列表（HappyWan 含 21:9，其他模型不含）、时长与图片上限、逐参数下发（每项仅在与上游默认不同时出现）、edit / extend 的请求体兜底（时长 -1、不传宽高比、不下发图片）、专属字段不影响其他模型、素材组合校验的全部规则。

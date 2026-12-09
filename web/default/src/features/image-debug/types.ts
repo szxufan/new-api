@@ -109,6 +109,8 @@ export interface VideoResponse {
   /** 任务完成后的视频地址等元数据 */
   metadata?: {
     url?: string
+    /** HappyWan 开启 return_last_frame 时返回的无水印尾帧地址 */
+    last_frame_url?: string
   }
 }
 
@@ -126,6 +128,13 @@ export type VideoGenerationMode =
   | 'first_last_frame'
   | 'reference2video'
 
+/** HappyWan 任务类型，对应上游 parameters.reference_task_type。
+ * auto 时不下发，由上游按输入素材判定；见 docs/ali-bailian-happywan-video.md */
+export type HappyWanTaskType = 'auto' | 'reference' | 'edit' | 'extend'
+
+/** HappyWan 输出格式，对应上游 parameters.output_format */
+export type VideoOutputFormat = 'mp4' | 'mov'
+
 /** 视频调试表单状态（图片以 Base64 dataURL 保存在内存） */
 export interface VideoDebugFormState {
   model: string
@@ -135,12 +144,28 @@ export interface VideoDebugFormState {
   images: string[]
   /** 生成模式：'auto' 时按图片数量由后端隐式推导 */
   generationMode: VideoGenerationMode
-  /** 宽高比：''(adaptive) / 16:9 / 9:16 / 1:1 / 4:3 / 3:4 */
+  /** 宽高比：''(adaptive) / 16:9 / 9:16 / 1:1 / 4:3 / 3:4（HappyWan 另有 21:9） */
   ratio: string
   /** 分辨率：480P / 720P / 1080P */
   resolution: string
-  /** 时长（秒）：2-30，-1 表示智能时长 */
+  /** 时长（秒）：上限随模型族变化（见 getVideoDurationMax），-1 表示智能时长 */
   duration: number
+
+  // ---- 以下为 HappyWan 专属参数，其余模型不下发 ----
+  /** 任务类型（上游 reference_task_type） */
+  referenceTaskType: HappyWanTaskType
+  /** 参考视频地址列表（上游仅支持 URL） */
+  referenceVideos: string[]
+  /** 参考音频地址列表（URL 或 data URI） */
+  referenceAudios: string[]
+  /** 是否带音频（上游默认开启，仅关闭时下发） */
+  audio: boolean
+  /** 是否添加水印（上游默认关闭，仅开启时下发） */
+  watermark: boolean
+  /** 是否返回无水印尾帧（结果经 metadata.last_frame_url 返回） */
+  returnLastFrame: boolean
+  /** 输出格式（mp4 为上游默认，仅 mov 时下发） */
+  outputFormat: VideoOutputFormat
 }
 
 // ============================================================================

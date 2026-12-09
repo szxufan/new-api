@@ -93,6 +93,7 @@ type AliVideoOutput struct {
 	OrigPrompt    dto.StringValue `json:"orig_prompt,omitempty"`
 	ActualPrompt  dto.StringValue `json:"actual_prompt,omitempty"`
 	VideoURL      dto.StringValue `json:"video_url,omitempty"`
+	LastFrameURL  dto.StringValue `json:"last_frame_url,omitempty"` // 无水印尾帧：仅 HappyWan 开启 return_last_frame 时返回
 	Code          dto.StringValue `json:"code,omitempty"`
 	Message       dto.StringValue `json:"message,omitempty"`
 }
@@ -1409,6 +1410,8 @@ func (a *TaskAdaptor) ParseTaskResult(respBody []byte) (*relaycommon.TaskInfo, e
 		taskResult.Status = model.TaskStatusSuccess
 		// 阿里直接返回视频URL，不需要额外的代理端点
 		taskResult.Url = string(aliResp.Output.VideoURL)
+		// HappyWan 开启 return_last_frame 时的无水印尾帧
+		taskResult.LastFrameURL = string(aliResp.Output.LastFrameURL)
 	case "FAILED", "CANCELED", "UNKNOWN":
 		taskResult.Status = model.TaskStatusFailure
 		if aliResp.Message != "" {
@@ -1438,6 +1441,10 @@ func (a *TaskAdaptor) ConvertToOpenAIVideo(task *model.Task) ([]byte, error) {
 
 	// 视频 URL 由后台轮询成功后写入 PrivateData.ResultURL
 	openAIResp.SetMetadata("url", task.GetResultURL())
+	// HappyWan 开启 return_last_frame 时上游返回的无水印尾帧，经 metadata.last_frame_url 透出
+	if lastFrameURL := task.PrivateData.LastFrameURL; lastFrameURL != "" {
+		openAIResp.SetMetadata("last_frame_url", lastFrameURL)
+	}
 
 	// 失败信息：优先使用轮询写入的 FailReason，其次解析任务数据中的错误
 	if task.Status == model.TaskStatusFailure {

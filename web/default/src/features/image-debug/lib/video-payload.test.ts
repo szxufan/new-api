@@ -17,8 +17,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { describe, it, expect } from 'vitest'
-import { buildVideoPayload, effectiveGenerationMode } from './video-payload'
 import type { VideoDebugFormState } from '../types'
+import {
+  buildVideoPayload,
+  effectiveGenerationMode,
+  validateHappyWan,
+} from './video-payload'
 
 function createState(overrides: Partial<VideoDebugFormState>): VideoDebugFormState {
   return {
@@ -30,6 +34,13 @@ function createState(overrides: Partial<VideoDebugFormState>): VideoDebugFormSta
     ratio: '',
     resolution: '1080P',
     duration: 5,
+    referenceTaskType: 'auto',
+    referenceVideos: [],
+    referenceAudios: [],
+    audio: true,
+    watermark: false,
+    returnLastFrame: false,
+    outputFormat: 'mp4',
     ...overrides,
   }
 }
@@ -184,6 +195,130 @@ describe('buildVideoPayload', () => {
     )
     expect(payload.metadata).toEqual({ parameters: { resolution: '2K' } })
   })
+
+  // ==========================================================================
+  // HappyWan 专属参数（仅该模型族逐项下发）
+  // ==========================================================================
+
+  const happyWan = (overrides: Partial<VideoDebugFormState> = {}) =>
+    createState({ model: 'happywan', ...overrides })
+
+  it('HappyWan 默认值与上游默认一致：不产生任何额外字段', () => {
+    expect(buildVideoPayload(happyWan())).toEqual({
+      model: 'happywan',
+      prompt: '一只猫在奔跑',
+      duration: 5,
+    })
+  })
+
+  it('专属字段留有值时也不影响其他模型', () => {
+    const payload = buildVideoPayload(
+      createState({
+        referenceTaskType: 'edit',
+        referenceVideos: ['https://example.com/v.mp4'],
+        referenceAudios: ['https://example.com/a.mp3'],
+        audio: false,
+        watermark: true,
+        returnLastFrame: true,
+        outputFormat: 'mov',
+        ratio: '16:9',
+      })
+    )
+    expect(payload).toEqual({
+      model: 'wan3.0-video',
+      prompt: '一只猫在奔跑',
+      duration: 5,
+      size: '16:9',
+    })
+  })
+
+  it('任务类型：reference 下发 reference_task_type，auto 省略', () => {
+    expect(
+      buildVideoPayload(happyWan({ referenceTaskType: 'reference' })).metadata
+    ).toEqual({ parameters: { reference_task_type: 'reference' } })
+    expect(
+      buildVideoPayload(happyWan({ referenceTaskType: 'auto' })).metadata
+    ).toBeUndefined()
+  })
+
+  it('edit：时长强制 -1、宽高比不传、图片不下发，仅带参考视频', () => {
+    const payload = buildVideoPayload(
+      happyWan({
+        referenceTaskType: 'edit',
+        duration: 10,
+        ratio: '16:9',
+        images: ['data:image/png;base64,aaa'],
+        generationMode: 'image2video',
+        referenceVideos: ['https://example.com/src.mp4'],
+      })
+    )
+    expect(payload.duration).toBe(-1)
+    expect(payload.size).toBeUndefined()
+    expect(payload.images).toBeUndefined()
+    expect(payload.metadata).toEqual({
+      parameters: { reference_task_type: 'edit' },
+      reference_videos: ['https://example.com/src.mp4'],
+    })
+  })
+
+  it('extend：宽高比不传，时长按用户设置保留', () => {
+    const payload = buildVideoPayload(
+      happyWan({
+        referenceTaskType: 'extend',
+        duration: 8,
+        ratio: '9:16',
+        referenceVideos: ['https://example.com/src.mp4'],
+      })
+    )
+    expect(payload.duration).toBe(8)
+    expect(payload.size).toBeUndefined()
+    expect(payload.metadata).toEqual({
+      parameters: { reference_task_type: 'extend' },
+      reference_videos: ['https://example.com/src.mp4'],
+    })
+  })
+
+  it('开关类参数只在与上游默认不同时下发', () => {
+    const payload = buildVideoPayload(
+      happyWan({ audio: false, watermark: true, returnLastFrame: true })
+    )
+    expect(payload.metadata).toEqual({
+      parameters: {
+        audio: false,
+        watermark: true,
+        return_last_frame: true,
+      },
+    })
+  })
+
+  it('输出格式：mp4 为上游默认不下发，mov 下发', () => {
+    expect(
+      buildVideoPayload(happyWan({ outputFormat: 'mp4' })).metadata
+    ).toBeUndefined()
+    expect(
+      buildVideoPayload(happyWan({ outputFormat: 'mov' })).metadata
+    ).toEqual({ parameters: { output_format: 'mov' } })
+  })
+
+  it('参考音视频经具名键下发，并与其他参数合并到同一 metadata', () => {
+    const payload = buildVideoPayload(
+      happyWan({
+        referenceAudios: ['https://example.com/voice.mp3'],
+        referenceVideos: ['https://example.com/motion.mp4'],
+        resolution: '720P',
+        outputFormat: 'mov',
+      })
+    )
+    expect(payload.metadata).toEqual({
+      parameters: { resolution: '720P', output_format: 'mov' },
+      reference_videos: ['https://example.com/motion.mp4'],
+      reference_audios: ['https://example.com/voice.mp3'],
+    })
+  })
+
+  it('HappyWan 的 21:9 宽高比经 size 下发', () => {
+    expect(buildVideoPayload(happyWan({ ratio: '21:9' })).size).toBe('21:9')
+  })
 })
 
 describe('effectiveGenerationMode', () => {
@@ -214,3 +349,126 @@ describe('effectiveGenerationMode', () => {
     ).toBe('auto')
   })
 })
+
+describe('validateHappyWan', () => {
+  const video = 'https://example.com/src.mp4'
+  const video2 = 'https://example.com/another.mp4'
+  const audio = 'https://example.com/voice.mp3'
+
+  it('合法组合返回 null', () => {
+    // 文生视频 / 单图首帧 / 多图参考 + 参考视频
+    expect(validateHappyWan(happyWanState())).toBeNull()
+    expect(validateHappyWan(happyWanState({ images: ['a'] }))).toBeNull()
+    expect(
+      validateHappyWan(
+        happyWanState({ images: ['a', 'b'], referenceVideos: [video] })
+      )
+    ).toBeNull()
+    // edit / extend / reference
+    expect(
+      validateHappyWan(
+        happyWanState({ referenceTaskType: 'edit', referenceVideos: [video] })
+      )
+    ).toBeNull()
+    expect(
+      validateHappyWan(
+        happyWanState({
+          referenceTaskType: 'extend',
+          referenceVideos: [video, video2],
+        })
+      )
+    ).toBeNull()
+    expect(
+      validateHappyWan(
+        happyWanState({
+          referenceTaskType: 'reference',
+          referenceAudios: [audio],
+        })
+      )
+    ).toBeNull()
+  })
+
+  it('edit：有且仅有一个参考视频', () => {
+    const message = 'Video edit requires exactly one reference video.'
+    const withoutVideo = validateHappyWan(
+      happyWanState({ referenceTaskType: 'edit' })
+    )
+    expect(withoutVideo).toBe(message)
+    expect(
+      validateHappyWan(
+        happyWanState({
+          referenceTaskType: 'edit',
+          referenceVideos: [video, video2],
+        })
+      )
+    ).toBe(message)
+  })
+
+  it('extend：至少一个参考视频', () => {
+    expect(
+      validateHappyWan(happyWanState({ referenceTaskType: 'extend' }))
+    ).toBe('Video extend requires at least one reference video.')
+  })
+
+  it('edit / extend：不支持参考音频', () => {
+    const message =
+      'Reference audio is not supported in video edit and extend modes.'
+    expect(
+      validateHappyWan(
+        happyWanState({
+          referenceTaskType: 'edit',
+          referenceVideos: [video],
+          referenceAudios: [audio],
+        })
+      )
+    ).toBe(message)
+    expect(
+      validateHappyWan(
+        happyWanState({
+          referenceTaskType: 'extend',
+          referenceVideos: [video],
+          referenceAudios: [audio],
+        })
+      )
+    ).toBe(message)
+  })
+
+  it('reference：必须有参考素材，首帧不算', () => {
+    const message = 'Reference mode requires reference images, videos or audio.'
+    expect(
+      validateHappyWan(happyWanState({ referenceTaskType: 'reference' }))
+    ).toBe(message)
+    expect(
+      validateHappyWan(
+        happyWanState({ referenceTaskType: 'reference', images: ['a'] })
+      )
+    ).toBe(message)
+  })
+
+  it('首尾帧与参考视频 / 参考音频互斥', () => {
+    const message =
+      'First/last frame cannot be mixed with reference video or audio.'
+    // auto 单图 = 首帧（后端隐式规则）
+    expect(
+      validateHappyWan(
+        happyWanState({ images: ['a'], referenceVideos: [video] })
+      )
+    ).toBe(message)
+    expect(
+      validateHappyWan(
+        happyWanState({
+          images: ['a', 'b'],
+          generationMode: 'first_last_frame',
+          referenceAudios: [audio],
+        })
+      )
+    ).toBe(message)
+  })
+})
+
+/** validateHappyWan 只读取素材与任务类型相关字段 */
+function happyWanState(
+  overrides: Partial<VideoDebugFormState> = {}
+): VideoDebugFormState {
+  return createState({ model: 'happywan', ...overrides })
+}

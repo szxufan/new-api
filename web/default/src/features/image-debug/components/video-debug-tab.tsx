@@ -23,12 +23,19 @@ import { ScrollArea } from '@/components/ui/scroll-area'
 import { createVideo, fetchVideo, getUserGroups, getUserModels } from '../api'
 import {
   DEFAULT_GROUP,
+  DEFAULT_HAPPYWAN_AUDIO,
+  DEFAULT_HAPPYWAN_TASK_TYPE,
   DEFAULT_VIDEO_DURATION,
   DEFAULT_VIDEO_GENERATION_MODE,
+  DEFAULT_VIDEO_OUTPUT_FORMAT,
   DEFAULT_VIDEO_RATIO,
   DEFAULT_VIDEO_RESOLUTION,
   VIDEO_POLL_INTERVAL_MS,
+  getVideoDurationMax,
+  getVideoImageMax,
+  getVideoRatios,
   getVideoResolutions,
+  isHappyWanModel,
 } from '../constants'
 import { resolveSelection } from '../lib/selection'
 import { buildVideoPayload } from '../lib/video-payload'
@@ -46,6 +53,13 @@ function createDefaultState(): VideoDebugFormState {
     ratio: DEFAULT_VIDEO_RATIO,
     resolution: DEFAULT_VIDEO_RESOLUTION,
     duration: DEFAULT_VIDEO_DURATION,
+    referenceTaskType: DEFAULT_HAPPYWAN_TASK_TYPE,
+    referenceVideos: [],
+    referenceAudios: [],
+    audio: DEFAULT_HAPPYWAN_AUDIO,
+    watermark: false,
+    returnLastFrame: false,
+    outputFormat: DEFAULT_VIDEO_OUTPUT_FORMAT,
   }
 }
 
@@ -59,6 +73,8 @@ export function VideoDebugTab() {
   const [taskId, setTaskId] = useState<string | null>(null)
   const [isPolling, setIsPolling] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  /** 结果文件的扩展名：取提交时所选模型的输出格式（HappyWan 可选 mov） */
+  const [resultFileExt, setResultFileExt] = useState('mp4')
 
   const { data: models = [], isLoading: isLoadingModels } = useQuery({
     queryKey: ['image-debug-models', VIDEO_ENDPOINTS],
@@ -87,6 +103,10 @@ export function VideoDebugTab() {
     setError(null)
     setIsPolling(true)
     setResult(null)
+    // 提交后切换模型不应影响已有结果的下载文件名，故在此固定扩展名
+    setResultFileExt(
+      isHappyWanModel(state.model) ? (state.outputFormat ?? 'mp4') : 'mp4'
+    )
     try {
       const res = await createVideo(buildVideoPayload(state))
       if (res.error?.message) {
@@ -150,12 +170,18 @@ export function VideoDebugTab() {
     }
   }, [taskId, isPolling, t])
 
-  const handleDownload = (url: string) => {
+  const downloadUrl = (url: string, filename: string) => {
     const link = document.createElement('a')
     link.href = url
-    link.download = `video-debug-${Date.now()}.mp4`
+    link.download = filename
     link.click()
   }
+
+  const handleDownload = (url: string) =>
+    downloadUrl(url, `video-debug-${Date.now()}.${resultFileExt}`)
+
+  const handleDownloadLastFrame = (url: string) =>
+    downloadUrl(url, `video-debug-${Date.now()}-last-frame.jpg`)
 
   // 过滤结果变化后，当前选中值可能失效：渲染期自动修正到第一个有效选项
   // （React "adjusting state during render" 官方模式，避免在 effect 内 setState；
@@ -178,6 +204,33 @@ export function VideoDebugTab() {
     : resolutions[0]
   if (resolvedResolution !== state.resolution) {
     setState((prev) => ({ ...prev, resolution: resolvedResolution }))
+    return null
+  }
+  // 同理，宽高比 / 时长 / 图片数可能超出该模型的支持范围
+  // （如从 HappyWan 的 21:9、45 秒、50 张图切到其他模型）：收敛到该模型上限
+  const ratioValues = getVideoRatios(state.model).map((ratio) => ratio.value)
+  const resolvedRatio = ratioValues.includes(state.ratio)
+    ? state.ratio
+    : DEFAULT_VIDEO_RATIO
+  const durationMax = getVideoDurationMax(state.model)
+  const resolvedDuration =
+    state.duration > durationMax ? durationMax : state.duration
+  const imageMax = getVideoImageMax(state.model)
+  const resolvedImages =
+    state.images.length > imageMax
+      ? state.images.slice(0, imageMax)
+      : state.images
+  if (
+    resolvedRatio !== state.ratio ||
+    resolvedDuration !== state.duration ||
+    resolvedImages !== state.images
+  ) {
+    setState((prev) => ({
+      ...prev,
+      ratio: resolvedRatio,
+      duration: resolvedDuration,
+      images: resolvedImages,
+    }))
     return null
   }
 
@@ -203,6 +256,7 @@ export function VideoDebugTab() {
           result={result}
           error={error}
           onDownload={handleDownload}
+          onDownloadLastFrame={handleDownloadLastFrame}
         />
       </div>
     </div>

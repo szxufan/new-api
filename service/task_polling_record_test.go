@@ -154,3 +154,51 @@ func TestUpdateVideoSingleTaskPersistsPollRecordOnParseFailure(t *testing.T) {
 	assert.Equal(t, http.StatusOK, got.PollRecord.StatusCode)
 	assert.Equal(t, http.MethodGet, got.PollRecord.Method)
 }
+
+// lastFrameAdaptor 轮询成功并附带尾帧地址的适配器 mock（HappyWan return_last_frame）。
+type lastFrameAdaptor struct{}
+
+func (lastFrameAdaptor) Init(info *relaycommon.RelayInfo) {}
+
+func (lastFrameAdaptor) FetchTask(baseURL, key string, body map[string]any, proxy string) (*http.Response, error) {
+	req, err := http.NewRequest(http.MethodGet, baseURL+"/api/v1/tasks/up-2", nil)
+	if err != nil {
+		return nil, err
+	}
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Request:    req,
+		Body:       io.NopCloser(strings.NewReader(`{}`)),
+	}, nil
+}
+
+func (lastFrameAdaptor) ParseTaskResult(body []byte) (*relaycommon.TaskInfo, error) {
+	return &relaycommon.TaskInfo{
+		Status:       model.TaskStatusSuccess,
+		Url:          "https://example.com/result.mp4",
+		LastFrameURL: "https://example.com/last.jpg",
+	}, nil
+}
+
+func (lastFrameAdaptor) AdjustBillingOnComplete(task *model.Task, taskResult *relaycommon.TaskInfo) int {
+	return 0
+}
+
+func TestUpdateVideoSingleTaskPersistsLastFrameURL(t *testing.T) {
+	require.NoError(t, model.DB.Session(&gorm.Session{}).Exec("DELETE FROM tasks").Error)
+
+	task := &model.Task{
+		TaskID: "public-poll-2",
+		Status: model.TaskStatusInProgress,
+	}
+	require.NoError(t, model.DB.Create(task).Error)
+
+	ch := &model.Channel{Type: 1, Key: "test-key"}
+	require.NoError(t, updateVideoSingleTask(context.Background(), lastFrameAdaptor{}, ch, "up-2", map[string]*model.Task{"up-2": task}))
+
+	var got model.Task
+	require.NoError(t, model.DB.First(&got, "id = ?", task.ID).Error)
+	assert.Equal(t, model.TaskStatus(model.TaskStatusSuccess), got.Status)
+	assert.Equal(t, "https://example.com/result.mp4", got.PrivateData.ResultURL)
+	assert.Equal(t, "https://example.com/last.jpg", got.PrivateData.LastFrameURL, "尾帧地址应与视频地址一同持久化")
+}
