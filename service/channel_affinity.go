@@ -1025,6 +1025,11 @@ func RecordChannelAffinity(c *gin.Context, channelID int) {
 
 // ---- 回探机制（priority probe） ----
 
+// channelAffinityIgnorePriorityGapThreshold 亲和性渠道与当前分组最高可用渠道的
+// 优先级差距达到该值时，本次请求确定性地无视亲和性、按优先级重新选择。
+// 与概率回探不同，该规则不受 probe_enabled / probe_percent / 冷却窗口影响。
+const channelAffinityIgnorePriorityGapThreshold int64 = 10
+
 var (
 	channelAffinityProbeCacheOnce sync.Once
 	channelAffinityProbeCache     *cachex.HybridCache[int]
@@ -1105,6 +1110,42 @@ func ShouldProbeHigherPriorityChannel(c *gin.Context, preferred *model.Channel, 
 	}
 	markChannelAffinityProbed(c, meta, preferred.Id)
 	return true
+}
+
+// ShouldIgnoreAffinityForPriorityGap 判断本次请求是否应因优先级差距过大而无视亲和性。
+//
+// 当当前分组（auto 时为所有候选分组）中未命中用户分组黑名单的最高可用渠道，
+// 其优先级比亲和渠道高出 channelAffinityIgnorePriorityGapThreshold（>= 10）时
+// 返回 true：调用方应放弃亲和渠道，改走正常优先级选择。
+//
+// 与 ShouldProbeHigherPriorityChannel 的概率回探相互独立：本规则是确定性的，
+// 只要差距达标就生效，不依赖 probe_enabled、probe_percent 与冷却窗口。
+// 探测成功后 RecordChannelAffinity 会把亲和性迁到新渠道，实现长期自愈。
+func ShouldIgnoreAffinityForPriorityGap(preferred *model.Channel, modelName, usingGroup, userGroup string) bool {
+	setting := operation_setting.GetChannelAffinitySetting()
+	if setting == nil || !setting.Enabled {
+		return false
+	}
+	if preferred == nil {
+		return false
+	}
+	topPriority, ok := findTopAvailableChannelPriority(modelName, usingGroup, userGroup)
+	if !ok {
+		return false
+	}
+	return topPriority-preferred.GetPriority() >= channelAffinityIgnorePriorityGapThreshold
+}
+
+// ClearChannelAffinitySkipRetryForRequest 显式解除本次请求的亲和性“失败不重试”锁定。
+//
+// 亲和性规则开启 skip_retry_on_failure 时，ShouldSkipRetryAfterChannelAffinityFailure
+// 会回退到规则元数据并禁止换渠道重试。当调用方确定性地无视亲和性（例如优先级差距
+// 达到阈值）时，应同步解除该锁定，让请求恢复普通重试语义，避免新渠道单次失败即中断。
+func ClearChannelAffinitySkipRetryForRequest(c *gin.Context) {
+	if c == nil {
+		return
+	}
+	c.Set(ginKeyChannelAffinitySkipRetry, false)
 }
 
 // findTopAvailableChannelPriority 返回当前分组（auto 时为所有候选分组）中

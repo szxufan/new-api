@@ -152,7 +152,16 @@ func Distribute() func(c *gin.Context) {
 					preferred, err := model.CacheGetChannel(preferredChannelID)
 					// 渠道分组黑名单：亲和性命中的渠道若拉黑用户自身分组，视为未命中，走正常选择
 					if err == nil && preferred != nil && !preferred.IsUserGroupBlacklisted(userGroup) {
-						if service.ShouldProbeHigherPriorityChannel(c, preferred, modelRequest.Model, usingGroup, userGroup) {
+						// 优先级差距硬性规则：存在优先级高出 >= 10 的可用渠道时，确定性无视亲和性
+						if preferred.Status == common.ChannelStatusEnabled &&
+							service.ShouldIgnoreAffinityForPriorityGap(preferred, modelRequest.Model, usingGroup, userGroup) {
+							// 无视亲和性并解除 skip_retry 锁定，本次请求按普通请求走优先级选择与重试；
+							// 成功后 RecordChannelAffinity 会将亲和性迁到新渠道
+							service.ClearChannelAffinitySkipRetryForRequest(c)
+							logger.LogDebug(c.Request.Context(), fmt.Sprintf(
+								"channel affinity priority gap: bypass affinity channel %d, reselect by priority (model=%s group=%s)",
+								preferred.Id, modelRequest.Model, usingGroup))
+						} else if service.ShouldProbeHigherPriorityChannel(c, preferred, modelRequest.Model, usingGroup, userGroup) {
 							// 回探：本次忽略亲和性，走正常优先级选择；
 							// 成功后 RecordChannelAffinity 会将亲和性迁回更高优先级的渠道
 							logger.LogDebug(c.Request.Context(), fmt.Sprintf(

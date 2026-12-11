@@ -26,21 +26,40 @@
 4. 按 `probe_percent` 概率命中；
 5. 该亲和键不在回探冷却窗口内（命中后写入冷却标记，Redis/内存双模式均支持）。
 
+## 优先级差距硬性规则（差距 >= 10 直接无视亲和性）
+
+除概率回探外，还有一条**确定性**规则：`service.ShouldIgnoreAffinityForPriorityGap`（`service/channel_affinity.go`）在以下条件满足时返回 true：
+
+1. 渠道亲和性已启用（`channel_affinity_setting.enabled`）；
+2. 亲和渠道状态为启用；
+3. 当前分组（`auto` 时为所有候选分组）中未被用户分组黑名单过滤的最高可用渠道优先级，减去亲和渠道优先级 **>= 10**（常量 `channelAffinityIgnorePriorityGapThreshold`）。
+
+与概率回探的区别：
+
+- **不受** `probe_enabled` / `probe_percent` / 回探冷却窗口影响，差距达标即生效，且**不要求**规则开启 `skip_retry_on_failure`；
+- 无视亲和性时同时调用 `ClearChannelAffinitySkipRetryForRequest`，解除亲和性规则带来的“失败不重试”锁定，本次请求恢复普通重试语义（避免新渠道单次失败即中断）；
+- 与回探一样，成功请求会由 `RecordChannelAffinity` 把亲和性迁移到新渠道。
+
+> 设计意图：当高优先级渠道明显优于被钉住的渠道时，不应为了缓存亲和性长期牺牲渠道选择。阈值 10 为固定常量，如需调整修改 `channelAffinityIgnorePriorityGapThreshold`。
+
 ## 工作流程
 
 ```text
-请求命中亲和性 → ShouldProbeHigherPriorityChannel
-   ├─ false → 沿用亲和渠道（原有逻辑）
-   └─ true  → 忽略亲和性，走正常优先级选择（CacheGetRandomSatisfiedChannel）
-                ├─ 高优先级渠道成功 → RecordChannelAffinity 将亲和性迁回高优先级渠道
-                └─ 高优先级渠道仍失败 → 正常重试逻辑按优先级降序尝试后续渠道
-                   （原亲和渠道仍在候选列表中，不牺牲可用性）
+请求命中亲和性 → 优先级差距 >= 10 ?
+   ├─ 是 → 无视亲和性并解除 skip_retry 锁定，走正常优先级选择
+   └─ 否 → ShouldProbeHigherPriorityChannel（概率回探）
+             ├─ false → 沿用亲和渠道（原有逻辑）
+             └─ true  → 忽略亲和性，走正常优先级选择（CacheGetRandomSatisfiedChannel）
+                          ├─ 高优先级渠道成功 → RecordChannelAffinity 将亲和性迁回高优先级渠道
+                          └─ 高优先级渠道仍失败 → 正常重试逻辑按优先级降序尝试后续渠道
+                             （原亲和渠道仍在候选列表中，不牺牲可用性）
 ```
 
 ## 观测
 
 - 回探发生时会输出 debug 日志：`channel affinity probe: bypass affinity channel N, reselect by priority`；
-- 使用日志的管理信息中 `channel_affinity` 字段会记录 `"probe": true, "reason": "probe_higher_priority"` 及原亲和渠道 ID。
+- 优先级差距规则触发时会输出 debug 日志：`channel affinity priority gap: bypass affinity channel N, reselect by priority`；
+- 使用日志的管理信息中 `channel_affinity` 字段会记录 `"probe": true, "reason": "probe_higher_priority"` 及原亲和渠道 ID（该字段仅由概率回探写入，差距规则不写入）。
 
 ## 注意事项
 
