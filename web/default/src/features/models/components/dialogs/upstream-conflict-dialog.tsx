@@ -83,7 +83,21 @@ const FIELD_LABELS: Record<string, string> = {
   endpoints: 'Endpoints',
   quota_types: 'Quota Types',
   enable_groups: 'Enable Groups',
+  context_length: 'Context Length',
+  max_output_tokens: 'Max Output Tokens',
+  support_image_input: 'Image Input',
+  support_video_input: 'Video Input',
+  reasoning_options: 'Reasoning Levels',
 }
+
+// 模型能力字段：同步上游能力信息时常用，支持一键全选
+const CAPABILITY_FIELDS = new Set([
+  'context_length',
+  'max_output_tokens',
+  'support_image_input',
+  'support_video_input',
+  'reasoning_options',
+])
 
 const formatValue = (value: unknown) => {
   if (value === null || value === undefined) return '—'
@@ -394,6 +408,19 @@ export function UpstreamConflictDialog({
     setRowSelection({})
   }, [])
 
+  // 一键选中所有能力字段（上下文长度、最大输出、多模态、推理等级）
+  const selectCapabilityFields = useCallback(() => {
+    setRowSelection((prev) => {
+      const next = { ...prev }
+      conflictRows.forEach((row) => {
+        if (CAPABILITY_FIELDS.has(row.fieldKey)) {
+          next[row.id] = true
+        }
+      })
+      return next
+    })
+  }, [conflictRows])
+
   const handleApplyOverwrite = async () => {
     const selectedRows = table.getSelectedRowModel().rows
     const groupedSelections = selectedRows.reduce<Record<string, Set<string>>>(
@@ -500,6 +527,14 @@ export function UpstreamConflictDialog({
                       aria-label={t('Search conflicting models or fields')}
                     />
                   </div>
+                  <Button
+                    variant='ghost'
+                    size='sm'
+                    onClick={selectCapabilityFields}
+                    disabled={!hasConflicts}
+                  >
+                    {t('Select capability fields')}
+                  </Button>
                   <Button
                     variant='ghost'
                     size='sm'

@@ -9,6 +9,7 @@ import (
 	"math/rand"
 	"net"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -23,8 +24,11 @@ import (
 func normalizeLocale(locale string) (string, bool) {
 	l := strings.ToLower(strings.TrimSpace(locale))
 	switch l {
-	case "en", "zh-CN", "zh-TW", "ja":
+	case "en", "ja":
 		return l, true
+	case "zh", "zh-cn", "zh-tw", "zh-hans", "zh-hant":
+		// 上游 i18n 目录仅提供 zh，繁简/区域变体统一归一到 zh
+		return "zh", true
 	default:
 		return "", false
 	}
@@ -65,6 +69,43 @@ type upstreamVendor struct {
 	Icon        string `json:"icon"`
 	Name        string `json:"name"`
 	Status      int    `json:"status"`
+}
+
+// 上游 api/all.json 中的富元数据（按 provider 分组），仅取同步需要的模型能力字段
+type richLimit struct {
+	Context int `json:"context"`
+	Output  int `json:"output"`
+}
+
+type richModalities struct {
+	Input  []string `json:"input"`
+	Output []string `json:"output"`
+}
+
+type richReasoningOption struct {
+	Type   string   `json:"type"`
+	Values []string `json:"values"`
+}
+
+type richModel struct {
+	Limit            *richLimit            `json:"limit"`
+	Modalities       *richModalities       `json:"modalities"`
+	ReasoningOptions []richReasoningOption `json:"reasoning_options"`
+}
+
+type richProvider struct {
+	Models map[string]richModel `json:"models"`
+}
+
+// upstreamCapability 是从上游富元数据归一化后的模型能力信息
+type upstreamCapability struct {
+	LimitAvailable      bool
+	ContextLength       int
+	MaxOutputTokens     int
+	ModalitiesAvailable bool
+	SupportImageInput   bool
+	SupportVideoInput   bool
+	ReasoningOptions    string // JSON 数组字符串，如 ["low","medium","high"]
 }
 
 var (
@@ -124,7 +165,8 @@ func getHTTPClient() *http.Client {
 	return httpClient
 }
 
-func fetchJSON[T any](ctx context.Context, url string, out *upstreamEnvelope[T]) error {
+// fetchBody 负责带重试/ETag 缓存的上游请求，返回响应体
+func fetchBody(ctx context.Context, url string) ([]byte, error) {
 	var lastErr error
 	attempts := common.GetEnvOrDefault("SYNC_HTTP_RETRY", 3)
 	if attempts < 1 {
@@ -136,7 +178,7 @@ func fetchJSON[T any](ctx context.Context, url string, out *upstreamEnvelope[T])
 	for attempt := 0; attempt < attempts; attempt++ {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		// ETag conditional request
 		cacheMutex.RLock()
@@ -158,40 +200,20 @@ func fetchJSON[T any](ctx context.Context, url string, out *upstreamEnvelope[T])
 			defer resp.Body.Close()
 			switch resp.StatusCode {
 			case http.StatusOK:
-				// read body into buffer for caching and flexible decode
 				limited := io.LimitReader(resp.Body, maxBytes)
 				buf, err := io.ReadAll(limited)
 				if err != nil {
 					lastErr = err
 					return
 				}
-				// cache body and ETag
 				cacheMutex.Lock()
 				if et := resp.Header.Get("ETag"); et != "" {
 					etagCache[url] = et
 				}
 				bodyCache[url] = buf
 				cacheMutex.Unlock()
-
-				// Try decode as envelope first
-				if err := json.Unmarshal(buf, out); err != nil {
-					// Try decode as pure array
-					var arr []T
-					if err2 := json.Unmarshal(buf, &arr); err2 != nil {
-						lastErr = err
-						return
-					}
-					out.Success = true
-					out.Data = arr
-					out.Message = ""
-				} else {
-					if !out.Success && len(out.Data) == 0 && out.Message == "" {
-						out.Success = true
-					}
-				}
 				lastErr = nil
 			case http.StatusNotModified:
-				// use cache
 				cacheMutex.RLock()
 				buf := bodyCache[url]
 				cacheMutex.RUnlock()
@@ -199,33 +221,124 @@ func fetchJSON[T any](ctx context.Context, url string, out *upstreamEnvelope[T])
 					lastErr = errors.New("cache miss for 304 response")
 					return
 				}
-				if err := json.Unmarshal(buf, out); err != nil {
-					var arr []T
-					if err2 := json.Unmarshal(buf, &arr); err2 != nil {
-						lastErr = err
-						return
-					}
-					out.Success = true
-					out.Data = arr
-					out.Message = ""
-				} else {
-					if !out.Success && len(out.Data) == 0 && out.Message == "" {
-						out.Success = true
-					}
-				}
 				lastErr = nil
 			default:
 				lastErr = errors.New(resp.Status)
 			}
 		}()
 		if lastErr == nil {
-			return nil
+			cacheMutex.RLock()
+			buf := bodyCache[url]
+			cacheMutex.RUnlock()
+			return buf, nil
 		}
 		sleep := baseDelay * time.Duration(1<<attempt)
 		jitter := time.Duration(rand.Intn(150)) * time.Millisecond
 		time.Sleep(sleep + jitter)
 	}
-	return lastErr
+	return nil, lastErr
+}
+
+func fetchJSON[T any](ctx context.Context, url string, out *upstreamEnvelope[T]) error {
+	buf, err := fetchBody(ctx, url)
+	if err != nil {
+		return err
+	}
+	// Try decode as envelope first
+	if err := common.Unmarshal(buf, out); err != nil {
+		// Try decode as pure array
+		var arr []T
+		if err2 := common.Unmarshal(buf, &arr); err2 != nil {
+			return err
+		}
+		out.Success = true
+		out.Data = arr
+		out.Message = ""
+	} else if !out.Success && len(out.Data) == 0 && out.Message == "" {
+		out.Success = true
+	}
+	return nil
+}
+
+// fetchRawJSON 解析非 envelope 结构的上游 JSON
+func fetchRawJSON(ctx context.Context, url string, out any) error {
+	buf, err := fetchBody(ctx, url)
+	if err != nil {
+		return err
+	}
+	return common.Unmarshal(buf, out)
+}
+
+func getCapabilitiesURL() string {
+	return strings.TrimRight(getUpstreamBase(), "/") + "/api/all.json"
+}
+
+func containsString(values []string, target string) bool {
+	for _, v := range values {
+		if strings.EqualFold(strings.TrimSpace(v), target) {
+			return true
+		}
+	}
+	return false
+}
+
+// effortValues 提取 reasoning_options 中的 effort 等级列表（如 ["low","medium","high"]）
+func effortValues(options []richReasoningOption) []string {
+	for _, opt := range options {
+		if strings.EqualFold(opt.Type, "effort") && len(opt.Values) > 0 {
+			return opt.Values
+		}
+	}
+	return nil
+}
+
+// fetchCapabilityMap 拉取 api/all.json 并按模型名归一化能力信息。
+// 同名模型可能出现在多个 provider 下，取上下文/输出上限的较大值并合并多模态标记。
+func fetchCapabilityMap(ctx context.Context) (map[string]upstreamCapability, error) {
+	var providers map[string]richProvider
+	if err := fetchRawJSON(ctx, getCapabilitiesURL(), &providers); err != nil {
+		return nil, err
+	}
+	// 排序 provider id，保证同名模型合并结果确定
+	providerIDs := make([]string, 0, len(providers))
+	for id := range providers {
+		providerIDs = append(providerIDs, id)
+	}
+	sort.Strings(providerIDs)
+
+	caps := make(map[string]upstreamCapability)
+	for _, id := range providerIDs {
+		for modelName, rm := range providers[id].Models {
+			capability := caps[modelName]
+			if rm.Limit != nil {
+				capability.LimitAvailable = true
+				if rm.Limit.Context > capability.ContextLength {
+					capability.ContextLength = rm.Limit.Context
+				}
+				if rm.Limit.Output > capability.MaxOutputTokens {
+					capability.MaxOutputTokens = rm.Limit.Output
+				}
+			}
+			if rm.Modalities != nil {
+				capability.ModalitiesAvailable = true
+				if containsString(rm.Modalities.Input, "image") {
+					capability.SupportImageInput = true
+				}
+				if containsString(rm.Modalities.Input, "video") {
+					capability.SupportVideoInput = true
+				}
+			}
+			if capability.ReasoningOptions == "" {
+				if values := effortValues(rm.ReasoningOptions); len(values) > 0 {
+					if data, err := common.Marshal(values); err == nil {
+						capability.ReasoningOptions = string(data)
+					}
+				}
+			}
+			caps[modelName] = capability
+		}
+	}
+	return caps, nil
 }
 
 func ensureVendorID(vendorName string, vendorByName map[string]upstreamVendor, vendorIDCache map[string]int, createdVendors *int) int {
@@ -293,7 +406,7 @@ func SyncUpstreamModels(c *gin.Context) {
 		return
 	}
 
-	// 2) 拉取上游 vendors 与 models
+	// 2) 拉取上游 vendors、models 与富元数据（能力信息）
 	timeoutSec := common.GetEnvOrDefault("SYNC_HTTP_TIMEOUT_SECONDS", 15)
 	ctx, cancel := context.WithTimeout(c.Request.Context(), time.Duration(timeoutSec)*time.Second)
 	defer cancel()
@@ -301,9 +414,11 @@ func SyncUpstreamModels(c *gin.Context) {
 	modelsURL, vendorsURL := getUpstreamURLs(req.Locale)
 	var vendorsEnv upstreamEnvelope[upstreamVendor]
 	var modelsEnv upstreamEnvelope[upstreamModel]
+	var capsByName map[string]upstreamCapability
+	var capsErr error
 	var fetchErr error
 	var wg sync.WaitGroup
-	wg.Add(2)
+	wg.Add(3)
 	go func() {
 		defer wg.Done()
 		// vendor 失败不拦截
@@ -315,10 +430,19 @@ func SyncUpstreamModels(c *gin.Context) {
 			fetchErr = err
 		}
 	}()
+	go func() {
+		defer wg.Done()
+		// 能力信息失败不拦截，退化为仅同步基础元数据
+		capsByName, capsErr = fetchCapabilityMap(ctx)
+	}()
 	wg.Wait()
 	if fetchErr != nil {
 		c.JSON(http.StatusOK, gin.H{"success": false, "message": "获取上游模型失败: " + fetchErr.Error(), "locale": req.Locale, "source_urls": gin.H{"models_url": modelsURL, "vendors_url": vendorsURL}})
 		return
+	}
+	capabilitiesAvailable := capsErr == nil
+	if capsErr != nil {
+		common.SysError("failed to fetch upstream capabilities: " + capsErr.Error())
 	}
 
 	// 建立映射
@@ -375,6 +499,20 @@ func SyncUpstreamModels(c *gin.Context) {
 			Status:      chooseStatus(up.Status, 1),
 			NameRule:    up.NameRule,
 		}
+		// 写入上游能力信息（上下文长度、最大输出、多模态输入、推理等级）
+		if caps, ok := capsByName[name]; ok {
+			if caps.LimitAvailable {
+				mi.ContextLength = caps.ContextLength
+				mi.MaxOutputTokens = caps.MaxOutputTokens
+			}
+			if caps.ModalitiesAvailable {
+				mi.SupportImageInput = caps.SupportImageInput
+				mi.SupportVideoInput = caps.SupportVideoInput
+			}
+			if caps.ReasoningOptions != "" {
+				mi.ReasoningOptions = caps.ReasoningOptions
+			}
+		}
 		if err := mi.Insert(); err == nil {
 			createdModels++
 			createdList = append(createdList, name)
@@ -403,6 +541,7 @@ func SyncUpstreamModels(c *gin.Context) {
 
 			// 映射 vendor
 			newVendorID := ensureVendorID(up.VendorName, vendorByName, vendorIDCache, &createdVendors)
+			caps, hasCaps := capsByName[ow.ModelName]
 
 			// 应用字段覆盖（事务）
 			_ = model.DB.Transaction(func(tx *gorm.DB) error {
@@ -431,6 +570,30 @@ func SyncUpstreamModels(c *gin.Context) {
 					local.Status = chooseStatus(up.Status, local.Status)
 					needUpdate = true
 				}
+				if hasCaps && caps.LimitAvailable {
+					if containsField(ow.Fields, "context_length") {
+						local.ContextLength = caps.ContextLength
+						needUpdate = true
+					}
+					if containsField(ow.Fields, "max_output_tokens") {
+						local.MaxOutputTokens = caps.MaxOutputTokens
+						needUpdate = true
+					}
+				}
+				if hasCaps && caps.ModalitiesAvailable {
+					if containsField(ow.Fields, "support_image_input") {
+						local.SupportImageInput = caps.SupportImageInput
+						needUpdate = true
+					}
+					if containsField(ow.Fields, "support_video_input") {
+						local.SupportVideoInput = caps.SupportVideoInput
+						needUpdate = true
+					}
+				}
+				if hasCaps && caps.ReasoningOptions != "" && containsField(ow.Fields, "reasoning_options") {
+					local.ReasoningOptions = caps.ReasoningOptions
+					needUpdate = true
+				}
 				if !needUpdate {
 					return nil
 				}
@@ -447,12 +610,13 @@ func SyncUpstreamModels(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"data": gin.H{
-			"created_models":  createdModels,
-			"created_vendors": createdVendors,
-			"updated_models":  updatedModels,
-			"skipped_models":  skipped,
-			"created_list":    createdList,
-			"updated_list":    updatedList,
+			"created_models":         createdModels,
+			"created_vendors":        createdVendors,
+			"updated_models":         updatedModels,
+			"skipped_models":         skipped,
+			"created_list":           createdList,
+			"updated_list":           updatedList,
+			"capabilities_available": capabilitiesAvailable,
 			"source": gin.H{
 				"locale":      req.Locale,
 				"models_url":  modelsURL,
@@ -470,6 +634,30 @@ func containsField(fields []string, key string) bool {
 		}
 	}
 	return false
+}
+
+// sameJSONStringArray 比较两个 JSON 字符串数组是否等价（空字符串视为空数组）
+func sameJSONStringArray(a, b string) bool {
+	var left, right []string
+	if strings.TrimSpace(a) != "" {
+		if err := common.UnmarshalJsonStr(a, &left); err != nil {
+			return false
+		}
+	}
+	if strings.TrimSpace(b) != "" {
+		if err := common.UnmarshalJsonStr(b, &right); err != nil {
+			return false
+		}
+	}
+	if len(left) != len(right) {
+		return false
+	}
+	for i := range left {
+		if left[i] != right[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func coalesce(a, b string) string {
@@ -501,9 +689,11 @@ func SyncUpstreamPreview(c *gin.Context) {
 
 	var vendorsEnv upstreamEnvelope[upstreamVendor]
 	var modelsEnv upstreamEnvelope[upstreamModel]
+	var capsByName map[string]upstreamCapability
+	var capsErr error
 	var fetchErr error
 	var wg sync.WaitGroup
-	wg.Add(2)
+	wg.Add(3)
 	go func() {
 		defer wg.Done()
 		_ = fetchJSON(ctx, vendorsURL, &vendorsEnv)
@@ -514,10 +704,18 @@ func SyncUpstreamPreview(c *gin.Context) {
 			fetchErr = err
 		}
 	}()
+	go func() {
+		defer wg.Done()
+		capsByName, capsErr = fetchCapabilityMap(ctx)
+	}()
 	wg.Wait()
 	if fetchErr != nil {
 		c.JSON(http.StatusOK, gin.H{"success": false, "message": "获取上游模型失败: " + fetchErr.Error(), "locale": locale, "source_urls": gin.H{"models_url": modelsURL, "vendors_url": vendorsURL}})
 		return
+	}
+	capabilitiesAvailable := capsErr == nil
+	if capsErr != nil {
+		common.SysError("failed to fetch upstream capabilities: " + capsErr.Error())
 	}
 
 	vendorByName := make(map[string]upstreamVendor)
@@ -570,6 +768,36 @@ func SyncUpstreamPreview(c *gin.Context) {
 		}
 	}
 
+	// 3.1) 缺失模型对应的待创建 vendor
+	missingVendors := make([]string, 0)
+	vendorNames := make([]string, 0)
+	vendorNameSet := make(map[string]struct{})
+	for _, name := range missing {
+		up, ok := modelByName[name]
+		if !ok || strings.TrimSpace(up.VendorName) == "" {
+			continue
+		}
+		if _, exists := vendorNameSet[up.VendorName]; exists {
+			continue
+		}
+		vendorNameSet[up.VendorName] = struct{}{}
+		vendorNames = append(vendorNames, up.VendorName)
+	}
+	if len(vendorNames) > 0 {
+		var existingVendors []model.Vendor
+		_ = model.DB.Where("name IN ?", vendorNames).Find(&existingVendors).Error
+		existingSet := make(map[string]struct{}, len(existingVendors))
+		for _, v := range existingVendors {
+			existingSet[v.Name] = struct{}{}
+		}
+		for _, name := range vendorNames {
+			if _, ok := existingSet[name]; !ok {
+				missingVendors = append(missingVendors, name)
+			}
+		}
+		sort.Strings(missingVendors)
+	}
+
 	// 4) 计算冲突字段
 	type conflictField struct {
 		Field    string      `json:"field"`
@@ -587,7 +815,7 @@ func SyncUpstreamPreview(c *gin.Context) {
 		if !ok {
 			continue
 		}
-		fields := make([]conflictField, 0, 6)
+		fields := make([]conflictField, 0, 11)
 		if strings.TrimSpace(local.Description) != strings.TrimSpace(up.Description) {
 			fields = append(fields, conflictField{Field: "description", Local: local.Description, Upstream: up.Description})
 		}
@@ -608,6 +836,28 @@ func SyncUpstreamPreview(c *gin.Context) {
 		if local.Status != chooseStatus(up.Status, local.Status) {
 			fields = append(fields, conflictField{Field: "status", Local: local.Status, Upstream: up.Status})
 		}
+		// 能力信息冲突：仅在上游存在对应数据时比较
+		if caps, ok := capsByName[local.ModelName]; ok {
+			if caps.LimitAvailable {
+				if local.ContextLength != caps.ContextLength {
+					fields = append(fields, conflictField{Field: "context_length", Local: local.ContextLength, Upstream: caps.ContextLength})
+				}
+				if local.MaxOutputTokens != caps.MaxOutputTokens {
+					fields = append(fields, conflictField{Field: "max_output_tokens", Local: local.MaxOutputTokens, Upstream: caps.MaxOutputTokens})
+				}
+			}
+			if caps.ModalitiesAvailable {
+				if local.SupportImageInput != caps.SupportImageInput {
+					fields = append(fields, conflictField{Field: "support_image_input", Local: local.SupportImageInput, Upstream: caps.SupportImageInput})
+				}
+				if local.SupportVideoInput != caps.SupportVideoInput {
+					fields = append(fields, conflictField{Field: "support_video_input", Local: local.SupportVideoInput, Upstream: caps.SupportVideoInput})
+				}
+			}
+			if caps.ReasoningOptions != "" && !sameJSONStringArray(local.ReasoningOptions, caps.ReasoningOptions) {
+				fields = append(fields, conflictField{Field: "reasoning_options", Local: local.ReasoningOptions, Upstream: caps.ReasoningOptions})
+			}
+		}
 		if len(fields) > 0 {
 			conflicts = append(conflicts, conflictItem{ModelName: local.ModelName, Fields: fields})
 		}
@@ -616,8 +866,10 @@ func SyncUpstreamPreview(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"data": gin.H{
-			"missing":   missing,
-			"conflicts": conflicts,
+			"missing":                missing,
+			"missing_vendors":        missingVendors,
+			"conflicts":              conflicts,
+			"capabilities_available": capabilitiesAvailable,
 			"source": gin.H{
 				"locale":      locale,
 				"models_url":  modelsURL,

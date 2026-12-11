@@ -171,11 +171,12 @@ export interface GetVendorResponse {
  * Sync diff data
  */
 export interface SyncDiffData {
-  missing?: Array<{
-    model_name: string
-    vendor?: string
-    [key: string]: unknown
-  }>
+  /** 上游存在但本地未配置元数据的模型名 */
+  missing?: string[]
+  /** 创建缺失模型时需要一并创建的 vendor 名称 */
+  missing_vendors?: string[]
+  /** 上游能力信息（上下文/输出/多模态等）是否成功获取 */
+  capabilities_available?: boolean
   conflicts?: Array<{
     model_name: string
     local?: Partial<Model>
@@ -205,6 +206,9 @@ export interface SyncUpstreamResponse {
     updated_models?: number
     created_vendors?: number
     skipped_models?: string[]
+    created_list?: string[]
+    updated_list?: string[]
+    capabilities_available?: boolean
   }
 }
 

@@ -16,9 +16,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useEffect, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { Loader2, RefreshCw } from 'lucide-react'
+import { ArrowLeft, Loader2, RefreshCw, TriangleAlert } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
@@ -38,12 +38,25 @@ import { StatusBadge } from '@/components/status-badge'
 import { syncUpstream, previewUpstreamDiff } from '../../api'
 import { getSyncLocaleOptions, getSyncSourceOptions } from '../../constants'
 import { modelsQueryKeys, vendorsQueryKeys } from '../../lib'
-import type { SyncLocale, SyncSource } from '../../types'
+import type { SyncDiffData, SyncLocale, SyncSource } from '../../types'
 import { useModels } from '../models-provider'
 
 type SyncWizardDialogProps = {
   open: boolean
   onOpenChange: (open: boolean) => void
+}
+
+type SyncStep = 'options' | 'confirm'
+
+function SummaryStat({ label, value }: { label: string; value: number }) {
+  return (
+    <div className='rounded-lg border p-3 text-center sm:p-4'>
+      <div className='text-2xl font-semibold tabular-nums'>{value}</div>
+      <div className='text-muted-foreground mt-1 text-xs sm:text-sm'>
+        {label}
+      </div>
+    </div>
+  )
 }
 
 export function SyncWizardDialog({
@@ -61,13 +74,19 @@ export function SyncWizardDialog({
   const isMobile = useIsMobile()
   const [locale, setLocale] = useState<SyncLocale>('zh')
   const [source, setSource] = useState<SyncSource>('official')
+  const [step, setStep] = useState<SyncStep>('options')
+  const [preview, setPreview] = useState<SyncDiffData | null>(null)
+  const [isPreviewing, setIsPreviewing] = useState(false)
   const [isSyncing, setIsSyncing] = useState(false)
+  const [prevOpen, setPrevOpen] = useState(open)
 
   // Get translated options
   const SYNC_SOURCE_OPTIONS = getSyncSourceOptions(t)
   const SYNC_LOCALE_OPTIONS = getSyncLocaleOptions(t)
 
-  useEffect(() => {
+  // 打开向导时重置选项与步骤（渲染期调整状态，避免 effect 内同步 setState）
+  if (open !== prevOpen) {
+    setPrevOpen(open)
     if (open) {
       setLocale(syncWizardOptions.locale || 'zh')
       const preferredSource = SYNC_SOURCE_OPTIONS.find(
@@ -78,11 +97,33 @@ export function SyncWizardDialog({
           ? (preferredSource.value as SyncSource)
           : 'official'
       )
+      setStep('options')
+      setPreview(null)
     }
-  }, [open, syncWizardOptions, SYNC_SOURCE_OPTIONS])
+  }
 
-  const handleSync = async () => {
-    setIsSyncing(true)
+  const missingModels = useMemo(() => preview?.missing || [], [preview])
+  const missingVendors = useMemo(
+    () => preview?.missing_vendors || [],
+    [preview]
+  )
+  const conflicts = useMemo(() => preview?.conflicts || [], [preview])
+  const conflictFieldCount = useMemo(
+    () =>
+      conflicts.reduce(
+        (total, conflict) => total + (conflict.fields?.length || 0),
+        0
+      ),
+    [conflicts]
+  )
+  const capabilitiesAvailable = preview?.capabilities_available !== false
+  const nothingToSync =
+    missingModels.length === 0 &&
+    missingVendors.length === 0 &&
+    conflicts.length === 0
+
+  const handlePreview = async () => {
+    setIsPreviewing(true)
     try {
       setSyncWizardOptions({ locale, source })
       const previewRes = await previewUpstreamDiff({ locale, source })
@@ -91,38 +132,269 @@ export function SyncWizardDialog({
         throw new Error(previewRes.message || 'Failed to preview upstream diff')
       }
 
-      const conflicts = previewRes.data?.conflicts || []
+      setPreview(previewRes.data || {})
+      setStep('confirm')
+    } catch (error: unknown) {
+      toast.error((error as Error)?.message || 'Sync failed')
+    } finally {
+      setIsPreviewing(false)
+    }
+  }
+
+  // 二次确认后才真正执行导入
+  const handleConfirm = async () => {
+    if (nothingToSync) {
+      return
+    }
+    setIsSyncing(true)
+    try {
+      setSyncWizardOptions({ locale, source })
+
+      let createdModels = 0
+      let createdVendors = 0
+      if (missingModels.length > 0 || missingVendors.length > 0) {
+        const response = await syncUpstream({ locale, source })
+        if (!response.success) {
+          toast.error(response.message || 'Sync failed')
+          return
+        }
+        createdModels = response.data?.created_models || 0
+        createdVendors = response.data?.created_vendors || 0
+        queryClient.invalidateQueries({ queryKey: modelsQueryKeys.lists() })
+        queryClient.invalidateQueries({ queryKey: vendorsQueryKeys.lists() })
+        if (response.data?.capabilities_available === false) {
+          toast.warning(
+            t(
+              'Capability metadata could not be fetched from upstream. Only basic metadata was imported.'
+            )
+          )
+        }
+      }
 
       if (conflicts.length > 0) {
-        toast.warning(
-          `Found ${conflicts.length} conflict${conflicts.length > 1 ? 's' : ''}. Please resolve them first.`
-        )
+        if (createdModels > 0 || createdVendors > 0) {
+          toast.info(
+            t(
+              'Created {{models}} models and {{vendors}} vendors. Review the conflicts to update existing models.',
+              { models: createdModels, vendors: createdVendors }
+            )
+          )
+        }
         setUpstreamConflicts(conflicts)
         setOpen('upstream-conflict')
         return
       }
 
-      // No conflicts, proceed with sync
-      const response = await syncUpstream({ locale, source })
-
-      if (response.success) {
-        const { created_models, created_vendors, updated_models } =
-          response.data || {}
-        toast.success(
-          `Sync completed! Created ${created_models || 0} models, updated ${updated_models || 0}, and added ${created_vendors || 0} vendors.`
+      toast.success(
+        t(
+          'Sync completed! Created {{models}} models and {{vendors}} vendors.',
+          { models: createdModels, vendors: createdVendors }
         )
-        queryClient.invalidateQueries({ queryKey: modelsQueryKeys.lists() })
-        queryClient.invalidateQueries({ queryKey: vendorsQueryKeys.lists() })
-        onOpenChange(false)
-      } else {
-        toast.error(response.message || 'Sync failed')
-      }
+      )
+      onOpenChange(false)
     } catch (error: unknown) {
       toast.error((error as Error)?.message || 'Sync failed')
     } finally {
       setIsSyncing(false)
     }
   }
+
+  const renderOptionsStep = () => (
+    <div className='flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto'>
+      <div className='space-y-3'>
+        <div>
+          <Label className='text-base'>{t('Select Sync Source')}</Label>
+          <p className='text-muted-foreground text-sm'>
+            {t('Choose where to fetch upstream metadata.')}
+          </p>
+        </div>
+        <RadioGroup
+          value={source}
+          onValueChange={(value) => {
+            const selected = SYNC_SOURCE_OPTIONS.find(
+              (option) => option.value === value
+            )
+            if (!selected || selected.disabled) return
+            setSource(selected.value)
+          }}
+          className='grid gap-3 md:grid-cols-2'
+        >
+          {SYNC_SOURCE_OPTIONS.map((option) => {
+            const isActive = source === option.value
+            const isDisabled = option.disabled
+            return (
+              <Label
+                key={option.value}
+                htmlFor={`sync-source-${option.value}`}
+                className={cn(
+                  'flex-col items-start gap-0 rounded-lg border p-4 font-normal transition-all',
+                  isActive && 'border-primary ring-primary ring-1',
+                  isDisabled
+                    ? 'cursor-not-allowed opacity-60'
+                    : 'hover:border-primary/60 cursor-pointer'
+                )}
+              >
+                <div className='flex items-start gap-3'>
+                  <RadioGroupItem
+                    value={option.value}
+                    id={`sync-source-${option.value}`}
+                    disabled={isDisabled}
+                  />
+                  <div className='space-y-1'>
+                    <div className='flex items-center gap-2'>
+                      <span className='font-medium'>{option.label}</span>
+                      {option.value === 'official' && (
+                        <StatusBadge
+                          label='Default'
+                          variant='neutral'
+                          copyable={false}
+                        />
+                      )}
+                    </div>
+                    <p className='text-muted-foreground text-sm'>
+                      {option.description}
+                    </p>
+                  </div>
+                </div>
+              </Label>
+            )
+          })}
+        </RadioGroup>
+      </div>
+
+      <div className='space-y-2'>
+        <Label className='text-base'>{t('Select Language')}</Label>
+        <RadioGroup
+          value={locale}
+          onValueChange={(v) => setLocale(v as SyncLocale)}
+          className='grid gap-3 sm:grid-cols-3'
+        >
+          {SYNC_LOCALE_OPTIONS.map((option) => (
+            <div
+              key={option.value}
+              className='flex items-center space-x-2 rounded-lg border p-3'
+            >
+              <RadioGroupItem
+                value={option.value}
+                id={`locale-${option.value}`}
+              />
+              <Label
+                htmlFor={`locale-${option.value}`}
+                className='cursor-pointer font-normal'
+              >
+                {option.label}
+              </Label>
+            </div>
+          ))}
+        </RadioGroup>
+      </div>
+
+      <div className='bg-muted/50 rounded-lg border p-4'>
+        <p className='text-muted-foreground text-sm'>
+          {t(
+            'The sync will fetch missing models and vendors from the selected source. Existing records are updated only when you approve conflicts.'
+          )}
+        </p>
+      </div>
+    </div>
+  )
+
+  const renderConfirmStep = () => (
+    <div className='flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto'>
+      <div className='grid grid-cols-3 gap-3'>
+        <SummaryStat
+          label={t('Models to create')}
+          value={missingModels.length}
+        />
+        <SummaryStat
+          label={t('Vendors to create')}
+          value={missingVendors.length}
+        />
+        <SummaryStat
+          label={t('Models with conflicts')}
+          value={conflicts.length}
+        />
+      </div>
+
+      {!capabilitiesAvailable && (
+        <div className='border-warning/40 bg-warning/10 flex items-start gap-2 rounded-lg border p-3 text-sm'>
+          <TriangleAlert className='text-warning mt-0.5 h-4 w-4 flex-shrink-0' />
+          <span>
+            {t(
+              'Capability metadata (context length, max output tokens, multimodal inputs) could not be fetched from upstream. Only basic metadata will be imported.'
+            )}
+          </span>
+        </div>
+      )}
+
+      {missingModels.length > 0 && (
+        <div className='space-y-2'>
+          <Label>{t('Models to create')}</Label>
+          <div className='flex max-h-36 flex-wrap gap-1.5 overflow-y-auto rounded-lg border p-3'>
+            {missingModels.slice(0, 200).map((name) => (
+              <StatusBadge
+                key={name}
+                label={name}
+                variant='neutral'
+                size='sm'
+                copyable={false}
+              />
+            ))}
+            {missingModels.length > 200 && (
+              <span className='text-muted-foreground self-center text-xs'>
+                +{missingModels.length - 200}
+              </span>
+            )}
+          </div>
+        </div>
+      )}
+
+      {missingVendors.length > 0 && (
+        <div className='space-y-2'>
+          <Label>{t('Vendors to create')}</Label>
+          <div className='flex max-h-24 flex-wrap gap-1.5 overflow-y-auto rounded-lg border p-3'>
+            {missingVendors.map((name) => (
+              <StatusBadge
+                key={name}
+                label={name}
+                variant='neutral'
+                size='sm'
+                copyable={false}
+              />
+            ))}
+          </div>
+        </div>
+      )}
+
+      {conflicts.length > 0 && (
+        <div className='bg-muted/50 rounded-lg border p-4'>
+          <p className='text-muted-foreground text-sm'>
+            {t(
+              '{{models}} models have {{fields}} conflicting fields. After the import you will be asked which fields to overwrite with upstream values.',
+              { models: conflicts.length, fields: conflictFieldCount }
+            )}
+          </p>
+        </div>
+      )}
+
+      {nothingToSync && (
+        <div className='rounded-lg border border-dashed p-6 text-center'>
+          <p className='font-medium'>{t('Everything is up to date')}</p>
+          <p className='text-muted-foreground mt-1 text-sm'>
+            {t('No missing models and no conflicting fields were found.')}
+          </p>
+        </div>
+      )}
+
+      <div className='bg-muted/50 rounded-lg border p-4'>
+        <p className='text-muted-foreground text-sm'>
+          {t(
+            'Only after you confirm will the sync create the models and vendors listed above. Existing models are never overwritten without your selection.'
+          )}
+        </p>
+      </div>
+    </div>
+  )
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -133,121 +405,51 @@ export function SyncWizardDialog({
         <DialogHeader className='flex-shrink-0 text-start'>
           <DialogTitle>{t('Sync Upstream Models')}</DialogTitle>
           <DialogDescription>
-            {t('Synchronize models and vendors from an upstream source')}
+            {step === 'options'
+              ? t('Synchronize models and vendors from an upstream source')
+              : t('Review the changes before applying them')}
           </DialogDescription>
         </DialogHeader>
 
-        <div className='flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto'>
-          <div className='space-y-3'>
-            <div>
-              <Label className='text-base'>{t('Select Sync Source')}</Label>
-              <p className='text-muted-foreground text-sm'>
-                {t('Choose where to fetch upstream metadata.')}
-              </p>
-            </div>
-            <RadioGroup
-              value={source}
-              onValueChange={(value) => {
-                const selected = SYNC_SOURCE_OPTIONS.find(
-                  (option) => option.value === value
-                )
-                if (!selected || selected.disabled) return
-                setSource(selected.value)
-              }}
-              className='grid gap-3 md:grid-cols-2'
-            >
-              {SYNC_SOURCE_OPTIONS.map((option) => {
-                const isActive = source === option.value
-                const isDisabled = option.disabled
-                return (
-                  <Label
-                    key={option.value}
-                    htmlFor={`sync-source-${option.value}`}
-                    className={cn(
-                      'flex-col items-start gap-0 rounded-lg border p-4 font-normal transition-all',
-                      isActive && 'border-primary ring-primary ring-1',
-                      isDisabled
-                        ? 'cursor-not-allowed opacity-60'
-                        : 'hover:border-primary/60 cursor-pointer'
-                    )}
-                  >
-                    <div className='flex items-start gap-3'>
-                      <RadioGroupItem
-                        value={option.value}
-                        id={`sync-source-${option.value}`}
-                        disabled={isDisabled}
-                      />
-                      <div className='space-y-1'>
-                        <div className='flex items-center gap-2'>
-                          <span className='font-medium'>{option.label}</span>
-                          {option.value === 'official' && (
-                            <StatusBadge
-                              label='Default'
-                              variant='neutral'
-                              copyable={false}
-                            />
-                          )}
-                        </div>
-                        <p className='text-muted-foreground text-sm'>
-                          {option.description}
-                        </p>
-                      </div>
-                    </div>
-                  </Label>
-                )
-              })}
-            </RadioGroup>
-          </div>
-
-          <div className='space-y-2'>
-            <Label className='text-base'>{t('Select Language')}</Label>
-            <RadioGroup
-              value={locale}
-              onValueChange={(v) => setLocale(v as SyncLocale)}
-              className='grid gap-3 sm:grid-cols-3'
-            >
-              {SYNC_LOCALE_OPTIONS.map((option) => (
-                <div
-                  key={option.value}
-                  className='flex items-center space-x-2 rounded-lg border p-3'
-                >
-                  <RadioGroupItem
-                    value={option.value}
-                    id={`locale-${option.value}`}
-                  />
-                  <Label
-                    htmlFor={`locale-${option.value}`}
-                    className='cursor-pointer font-normal'
-                  >
-                    {option.label}
-                  </Label>
-                </div>
-              ))}
-            </RadioGroup>
-          </div>
-
-          <div className='bg-muted/50 rounded-lg border p-4'>
-            <p className='text-muted-foreground text-sm'>
-              {t(
-                'The sync will fetch missing models and vendors from the selected source. Existing records are updated only when you approve conflicts.'
-              )}
-            </p>
-          </div>
-        </div>
+        {step === 'options' ? renderOptionsStep() : renderConfirmStep()}
 
         <DialogFooter className='flex-shrink-0 gap-2 sm:justify-end'>
-          <Button
-            variant='outline'
-            onClick={() => onOpenChange(false)}
-            disabled={isSyncing}
-          >
-            {t('Cancel')}
-          </Button>
-          <Button onClick={handleSync} disabled={isSyncing}>
-            {isSyncing && <Loader2 className='mr-2 h-4 w-4 animate-spin' />}
-            <RefreshCw className='mr-2 h-4 w-4' />
-            {isSyncing ? 'Syncing...' : 'Sync Now'}
-          </Button>
+          {step === 'options' ? (
+            <>
+              <Button
+                variant='outline'
+                onClick={() => onOpenChange(false)}
+                disabled={isPreviewing}
+              >
+                {t('Cancel')}
+              </Button>
+              <Button onClick={handlePreview} disabled={isPreviewing}>
+                {isPreviewing && (
+                  <Loader2 className='mr-2 h-4 w-4 animate-spin' />
+                )}
+                <RefreshCw className='mr-2 h-4 w-4' />
+                {isPreviewing ? t('Loading...') : t('Preview Changes')}
+              </Button>
+            </>
+          ) : (
+            <>
+              <Button
+                variant='outline'
+                onClick={() => setStep('options')}
+                disabled={isSyncing}
+              >
+                <ArrowLeft className='mr-2 h-4 w-4' />
+                {t('Back')}
+              </Button>
+              <Button
+                onClick={handleConfirm}
+                disabled={isSyncing || nothingToSync}
+              >
+                {isSyncing && <Loader2 className='mr-2 h-4 w-4 animate-spin' />}
+                {isSyncing ? t('Importing...') : t('Confirm Import')}
+              </Button>
+            </>
+          )}
         </DialogFooter>
       </DialogContent>
     </Dialog>
