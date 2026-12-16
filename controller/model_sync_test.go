@@ -22,9 +22,15 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
+
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 const testAllJSON = `{
@@ -130,4 +136,154 @@ func TestNormalizeLocale(t *testing.T) {
 	// 不支持的语言回退到默认（英文）目录
 	modelsURL, _ = getUpstreamURLs("fr")
 	require.Equal(t, "https://example.com/base/api/newapi/models.json", modelsURL)
+}
+
+type syncUpstreamTestResponse struct {
+	Success bool   `json:"success"`
+	Message string `json:"message"`
+	Data    struct {
+		CreatedModels int      `json:"created_models"`
+		CreatedList   []string `json:"created_list"`
+	} `json:"data"`
+}
+
+func setupSyncUpstreamTestServer(t *testing.T, upstreamModels []upstreamModel) {
+	t.Helper()
+
+	modelsBody, err := common.Marshal(upstreamEnvelope[upstreamModel]{
+		Success: true,
+		Data:    upstreamModels,
+	})
+	require.NoError(t, err)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/i18n/en/newapi/models.json":
+			_, _ = w.Write(modelsBody)
+		case "/api/i18n/en/newapi/vendors.json":
+			_, _ = w.Write([]byte(`{"success":true,"data":[]}`))
+		case "/api/all.json":
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	t.Setenv("SYNC_UPSTREAM_BASE", server.URL)
+	t.Setenv("SYNC_HTTP_RETRY", "1")
+}
+
+func performSyncUpstreamRequest(t *testing.T, body string) syncUpstreamTestResponse {
+	t.Helper()
+
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/models/sync_upstream", strings.NewReader(body))
+	c.Request.Header.Set("Content-Type", "application/json")
+
+	SyncUpstreamModels(c)
+
+	var response syncUpstreamTestResponse
+	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
+	return response
+}
+
+func addSyncUpstreamEnabledModels(t *testing.T, db *gorm.DB, modelNames ...string) {
+	t.Helper()
+	for _, modelName := range modelNames {
+		require.NoError(t, db.Create(&model.Ability{
+			Group:     "default",
+			Model:     modelName,
+			ChannelId: 1,
+			Enabled:   true,
+		}).Error)
+	}
+}
+
+func TestSyncUpstreamModelsExpectedMissingModels(t *testing.T) {
+	t.Run("matching snapshot proceeds", func(t *testing.T) {
+		db := setupModelListControllerTestDB(t)
+		addSyncUpstreamEnabledModels(t, db, "A")
+		setupSyncUpstreamTestServer(t, []upstreamModel{{ModelName: "A"}})
+
+		response := performSyncUpstreamRequest(t, `{
+			"locale":"en",
+			"expected_missing_models":["A"]
+		}`)
+		require.True(t, response.Success, response.Message)
+		require.Equal(t, 1, response.Data.CreatedModels)
+		require.Equal(t, []string{"A"}, response.Data.CreatedList)
+
+		var count int64
+		require.NoError(t, db.Model(&model.Model{}).Where("model_name = ?", "A").Count(&count).Error)
+		require.Equal(t, int64(1), count)
+	})
+
+	t.Run("newly missing model rejects entire sync", func(t *testing.T) {
+		db := setupModelListControllerTestDB(t)
+		addSyncUpstreamEnabledModels(t, db, "A", "B")
+		require.NoError(t, db.Create(&model.Model{
+			ModelName:    "existing-model",
+			Description:  "before",
+			SyncOfficial: 1,
+		}).Error)
+		setupSyncUpstreamTestServer(t, []upstreamModel{
+			{ModelName: "A"},
+			{ModelName: "B"},
+			{ModelName: "existing-model", Description: "after"},
+		})
+
+		response := performSyncUpstreamRequest(t, `{
+			"locale":"en",
+			"expected_missing_models":["A"],
+			"overwrite":[{"model_name":"existing-model","fields":["description"]}]
+		}`)
+		require.False(t, response.Success)
+		require.Contains(t, response.Message, "重新预览")
+
+		var count int64
+		require.NoError(t, db.Model(&model.Model{}).Where("model_name IN ?", []string{"A", "B"}).Count(&count).Error)
+		require.Zero(t, count, "neither the previewed nor the newly missing model may be created")
+
+		var existing model.Model
+		require.NoError(t, db.Where("model_name = ?", "existing-model").First(&existing).Error)
+		require.Equal(t, "before", existing.Description, "a stale snapshot must also block overwrite operations")
+	})
+
+	t.Run("model no longer missing rejects stale snapshot", func(t *testing.T) {
+		db := setupModelListControllerTestDB(t)
+		addSyncUpstreamEnabledModels(t, db, "A")
+		require.NoError(t, db.Create(&model.Model{ModelName: "A", SyncOfficial: 1}).Error)
+		setupSyncUpstreamTestServer(t, []upstreamModel{{ModelName: "A"}})
+
+		response := performSyncUpstreamRequest(t, `{
+			"locale":"en",
+			"expected_missing_models":["A"]
+		}`)
+		require.False(t, response.Success)
+		require.Contains(t, response.Message, "重新预览")
+
+		var count int64
+		require.NoError(t, db.Model(&model.Model{}).Where("model_name = ?", "A").Count(&count).Error)
+		require.Equal(t, int64(1), count)
+	})
+
+	t.Run("omitted snapshot preserves legacy sync", func(t *testing.T) {
+		db := setupModelListControllerTestDB(t)
+		addSyncUpstreamEnabledModels(t, db, "A")
+		setupSyncUpstreamTestServer(t, []upstreamModel{{ModelName: "A"}})
+
+		response := performSyncUpstreamRequest(t, `{"locale":"en"}`)
+		require.True(t, response.Success, response.Message)
+		require.Equal(t, 1, response.Data.CreatedModels)
+		require.Equal(t, []string{"A"}, response.Data.CreatedList)
+	})
+}
+
+func TestSameModelNameSet(t *testing.T) {
+	require.True(t, sameModelNameSet([]string{"B", " A ", "A"}, []string{"A", "B"}))
+	require.True(t, sameModelNameSet(nil, []string{}))
+	require.False(t, sameModelNameSet([]string{"A"}, []string{"A", "B"}))
+	require.False(t, sameModelNameSet([]string{"A"}, []string{"a"}))
 }

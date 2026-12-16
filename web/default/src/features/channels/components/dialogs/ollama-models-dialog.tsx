@@ -73,7 +73,7 @@ export function OllamaModelsDialog({
 }) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
-  const { currentRow } = useChannels()
+  const { currentRow, setCurrentRow } = useChannels()
 
   const isOllamaChannel = currentRow?.type === CHANNEL_TYPE_OLLAMA
   const channelId = currentRow?.id
@@ -82,6 +82,7 @@ export function OllamaModelsDialog({
   const [models, setModels] = useState<OllamaModel[]>([])
   const [selected, setSelected] = useState<string[]>([])
   const [search, setSearch] = useState('')
+  const [isApplying, setIsApplying] = useState(false)
 
   const [pullName, setPullName] = useState('')
   const [isPulling, setIsPulling] = useState(false)
@@ -91,6 +92,7 @@ export function OllamaModelsDialog({
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null)
   const [isDeleting, setIsDeleting] = useState(false)
+  const [prevOpen, setPrevOpen] = useState(open)
 
   const filteredModels = useMemo(() => {
     if (!search.trim()) return models
@@ -102,25 +104,6 @@ export function OllamaModelsDialog({
     () => parseModelsString(currentRow?.models ?? ''),
     [currentRow?.models]
   )
-
-  useEffect(() => {
-    if (!open) {
-      setModels([])
-      setSelected([])
-      setSearch('')
-      setPullName('')
-      setIsPulling(false)
-      setPullProgress(null)
-      pullAbortRef.current?.abort()
-      pullAbortRef.current = null
-      return
-    }
-
-    if (open && isOllamaChannel && channelId) {
-      void fetchOllamaModels()
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, isOllamaChannel, channelId])
 
   const fetchOllamaModels = useCallback(async () => {
     if (!channelId) return
@@ -182,6 +165,36 @@ export function OllamaModelsDialog({
     }
   }, [channelId, currentRow, isOllamaChannel, t])
 
+  // 关闭时在渲染期重置内部状态，避免在 effect 中同步 setState 触发级联渲染
+  if (open !== prevOpen) {
+    setPrevOpen(open)
+    if (!open) {
+      setModels([])
+      setSelected([])
+      setSearch('')
+      setPullName('')
+      setIsPulling(false)
+      setPullProgress(null)
+    }
+  }
+
+  // 中止进行中的拉取属于副作用，留在 effect 中处理
+  useEffect(() => {
+    if (!open) {
+      pullAbortRef.current?.abort()
+      pullAbortRef.current = null
+    }
+  }, [open])
+
+  // 打开时拉取模型列表
+  useEffect(() => {
+    if (open && isOllamaChannel && channelId) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- 打开即发起请求，加载态需在首个 await 之前置位
+      void fetchOllamaModels()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, isOllamaChannel, channelId])
+
   const toggleSelected = (modelId: string, checked: boolean) => {
     setSelected((prev) => {
       if (checked) return prev.includes(modelId) ? prev : [...prev, modelId]
@@ -200,7 +213,7 @@ export function OllamaModelsDialog({
   const clearSelection = () => setSelected([])
 
   const applySelection = async (mode: 'append' | 'replace') => {
-    if (!currentRow) return
+    if (!currentRow || isApplying) return
     if (!selected.length) {
       toast.info(t('No models selected'))
       return
@@ -210,15 +223,28 @@ export function OllamaModelsDialog({
       mode === 'replace'
         ? Array.from(new Set(selected))
         : Array.from(new Set([...existingModels, ...selected]))
+    const modelsString = next.join(',')
 
-    const res = await updateChannel(currentRow.id, { models: next.join(',') })
-    if (res.success) {
-      toast.success(
-        mode === 'replace'
-          ? t('Models updated successfully')
-          : t('Models appended successfully')
+    setIsApplying(true)
+    try {
+      const res = await updateChannel(currentRow.id, { models: modelsString })
+      if (res.success) {
+        setCurrentRow({ ...currentRow, models: modelsString })
+        toast.success(
+          mode === 'replace'
+            ? t('Models updated successfully')
+            : t('Models appended successfully')
+        )
+        queryClient.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
+      } else {
+        toast.error(res.message || t('Failed to update models'))
+      }
+    } catch (error: unknown) {
+      toast.error(
+        error instanceof Error ? error.message : t('Failed to update models')
       )
-      queryClient.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
+    } finally {
+      setIsApplying(false)
     }
   }
 
@@ -481,7 +507,7 @@ export function OllamaModelsDialog({
                 <Button
                   size='sm'
                   onClick={() => void applySelection('append')}
-                  disabled={!selected.length}
+                  disabled={!selected.length || isApplying}
                 >
                   {t('Append to channel')}
                 </Button>
@@ -489,7 +515,7 @@ export function OllamaModelsDialog({
                   variant='secondary'
                   size='sm'
                   onClick={() => void applySelection('replace')}
-                  disabled={!selected.length}
+                  disabled={!selected.length || isApplying}
                 >
                   {t('Replace channel models')}
                 </Button>

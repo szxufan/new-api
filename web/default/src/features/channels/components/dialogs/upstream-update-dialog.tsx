@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useState, useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { Search } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
@@ -56,6 +56,30 @@ export function UpstreamUpdateDialog(props: UpstreamUpdateDialogProps) {
     () => new Set(props.removeModels)
   )
   const [partialConfirmOpen, setPartialConfirmOpen] = useState(false)
+  const sessionKey = JSON.stringify([
+    props.preferredTab,
+    props.addModels,
+    props.removeModels,
+  ])
+  const [previousSession, setPreviousSession] = useState({
+    open: props.open,
+    key: sessionKey,
+  })
+
+  if (
+    previousSession.open !== props.open ||
+    previousSession.key !== sessionKey
+  ) {
+    setPreviousSession({ open: props.open, key: sessionKey })
+    if (props.open) {
+      setActiveTab(props.preferredTab)
+      setSelectedAdd(new Set(props.addModels))
+      setSelectedRemove(new Set(props.removeModels))
+      setSearchAdd('')
+      setSearchRemove('')
+      setPartialConfirmOpen(false)
+    }
+  }
 
   const filteredAdd = useMemo(
     () =>

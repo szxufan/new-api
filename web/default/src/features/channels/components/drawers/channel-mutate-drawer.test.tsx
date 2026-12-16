@@ -21,6 +21,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import * as api from '../../api'
+import { channelsQueryKeys } from '../../lib'
 import type { Channel } from '../../types'
 import { ChannelMutateDrawer } from './channel-mutate-drawer'
 
@@ -88,8 +89,19 @@ vi.mock('../../model-mapping-editor', () => ({
 vi.mock('../dialogs/codex-oauth-dialog', () => ({
   CodexOAuthDialog: () => null,
 }))
+const fetchModelsDialogMock = vi.hoisted(() => ({
+  existingModels: undefined as string[] | undefined,
+  onModelsSelected: undefined as ((models: string[]) => void) | undefined,
+}))
 vi.mock('../dialogs/fetch-models-dialog', () => ({
-  FetchModelsDialog: () => null,
+  FetchModelsDialog: (props: {
+    existingModelsOverride?: string[]
+    onModelsSelected?: (models: string[]) => void
+  }) => {
+    fetchModelsDialogMock.existingModels = props.existingModelsOverride
+    fetchModelsDialogMock.onModelsSelected = props.onModelsSelected
+    return null
+  },
 }))
 vi.mock('../dialogs/missing-models-confirmation-dialog', () => ({
   MissingModelsConfirmationDialog: (props: {
@@ -181,7 +193,11 @@ function renderDrawer(queryClient: QueryClient, row: Channel = baseChannel) {
   }
 
   const utils = render(<Wrapper />)
-  return { ...utils, reopen: () => act(() => setOpenRef.current?.(true)) }
+  return {
+    ...utils,
+    close: () => act(() => setOpenRef.current?.(false)),
+    reopen: () => act(() => setOpenRef.current?.(true)),
+  }
 }
 
 describe('ChannelMutateDrawer - 更新后重新打开的数据新鲜度回归测试', () => {
@@ -242,6 +258,117 @@ describe('ChannelMutateDrawer - 更新后重新打开的数据新鲜度回归测
     )
     // 详情缓存已失效，必须重新请求详情接口
     expect(vi.mocked(api.getChannel).mock.calls.length).toBeGreaterThan(1)
+  })
+
+  it('外部更新后重新打开应等待最新详情，不能用旧模型列表提前提交', async () => {
+    let resolveFreshChannel!: (value: {
+      success: boolean
+      data: Channel
+    }) => void
+    vi.mocked(api.getChannel)
+      .mockResolvedValueOnce({ success: true, data: baseChannel })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFreshChannel = resolve
+          })
+      )
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    const { close, reopen } = renderDrawer(queryClient)
+    const nameInput = await screen.findByLabelText('Name *')
+    await waitFor(() => expect(nameInput).toHaveValue('Test Channel'))
+
+    close()
+    reopen()
+    await waitFor(() => expect(api.getChannel).toHaveBeenCalledTimes(2))
+
+    const form = document.getElementById('channel-form') as HTMLFormElement
+    fireEvent.submit(form)
+    resolveFreshChannel({
+      success: true,
+      data: { ...baseChannel, name: 'Fresh Channel', models: 'a,b' },
+    })
+
+    await waitFor(() =>
+      expect(screen.getByLabelText('Name *')).toHaveValue('Fresh Channel')
+    )
+    expect(api.updateChannel).not.toHaveBeenCalled()
+  })
+
+  it('详情刷新失败时不能回退到旧缓存的数据', async () => {
+    vi.mocked(api.getChannel)
+      .mockResolvedValueOnce({ success: true, data: baseChannel })
+      .mockRejectedValueOnce(new Error('network error'))
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    const { close, reopen } = renderDrawer(queryClient)
+    const nameInput = await screen.findByLabelText('Name *')
+    await waitFor(() => expect(nameInput).toHaveValue('Test Channel'))
+
+    fireEvent.change(nameInput, { target: { value: 'Draft Name' } })
+    close()
+    reopen()
+    await waitFor(() =>
+      expect(
+        queryClient.getQueryState(channelsQueryKeys.detail(1))?.status
+      ).toBe('error')
+    )
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+
+    // 刷新失败后既不能用旧缓存覆盖表单，也不能放行提交
+    expect(screen.getByLabelText('Name *')).toHaveValue('Draft Name')
+    expect(
+      screen.getByRole('button', { name: 'Update Channel' })
+    ).toBeDisabled()
+  })
+})
+
+describe('ChannelMutateDrawer - 连续从上游获取模型', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.mocked(api.getGroups).mockResolvedValue({ success: true, data: [] })
+    vi.mocked(api.getAllModels).mockResolvedValue({ success: true, data: [] })
+    vi.mocked(api.getPrefillGroups).mockResolvedValue({
+      success: true,
+      data: [],
+    })
+    vi.mocked(api.searchChannels).mockResolvedValue({
+      success: true,
+      data: { items: [], total: 0, type_counts: {} },
+    } as never)
+  })
+
+  it('编辑渠道时每次获取都应以表单中的最新模型为基准', async () => {
+    const channel = { ...baseChannel, models: 'a' }
+    vi.mocked(api.getChannel).mockResolvedValue({ success: true, data: channel })
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    renderDrawer(queryClient, channel)
+
+    const nameInput = await screen.findByLabelText('Name *')
+    await waitFor(() => expect(nameInput).toHaveValue('Test Channel'))
+    await waitFor(() =>
+      expect(fetchModelsDialogMock.existingModels).toEqual(['a'])
+    )
+
+    act(() => fetchModelsDialogMock.onModelsSelected?.(['a', 'b']))
+    await waitFor(() =>
+      expect(fetchModelsDialogMock.existingModels).toEqual(['a', 'b'])
+    )
+
+    act(() => fetchModelsDialogMock.onModelsSelected?.(['a', 'b', 'c']))
+    await waitFor(() =>
+      expect(fetchModelsDialogMock.existingModels).toEqual(['a', 'b', 'c'])
+    )
   })
 })
 

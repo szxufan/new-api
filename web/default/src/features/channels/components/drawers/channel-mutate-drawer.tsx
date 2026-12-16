@@ -24,7 +24,7 @@ import {
   useCallback,
   useRef,
 } from 'react'
-import { FieldValues, useForm } from 'react-hook-form'
+import { type FieldValues, useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
@@ -352,12 +352,23 @@ export function ChannelMutateDrawer({
   const isEditing = Boolean(currentRow)
   const channelId = currentRow?.id ?? null
 
-  // Fetch channel details if editing
-  const { data: channelData } = useQuery({
+  // Fetch channel details if editing. Cached data may predate list-only
+  // mutations, so every opening must finish a fresh fetch before form use.
+  const {
+    data: channelData,
+    isFetching: isFetchingChannel,
+    isError: isChannelError,
+  } = useQuery({
     queryKey: channelsQueryKeys.detail(currentRow?.id || 0),
     queryFn: () => getChannel(currentRow!.id),
-    enabled: isEditing && Boolean(currentRow?.id),
+    enabled: open && isEditing && Boolean(currentRow?.id),
+    refetchOnMount: 'always',
   })
+  const isChannelDataPending = Boolean(
+    open &&
+      isEditing &&
+      (isFetchingChannel || loadedChannelIdRef.current !== channelId)
+  )
 
   // Fetch available groups
   const { data: groupsData, isLoading: isLoadingGroups } = useQuery({
@@ -703,7 +714,14 @@ export function ChannelMutateDrawer({
   // 2. When channelData arrives after the drawer is already open
   useEffect(() => {
     // For edit mode: load data when we have channelData for the current channel
-    if (isEditing && channelData?.data) {
+    // 刷新失败时 query 仍会保留旧缓存，失败的刷新结果不能当作最新详情载入表单
+    if (
+      open &&
+      isEditing &&
+      !isFetchingChannel &&
+      !isChannelError &&
+      channelData?.data
+    ) {
       const dataChannelId = channelData.data.id
       // Only load if this channel's data hasn't been loaded yet
       if (
@@ -729,7 +747,7 @@ export function ChannelMutateDrawer({
         initialStatusCodeMappingRef.current = ''
       }
     }
-  }, [isEditing, channelData, form])
+  }, [open, isEditing, isFetchingChannel, isChannelError, channelData, form])
 
   // Handle type change - set default values for specific types
   useEffect(() => {
@@ -1049,7 +1067,13 @@ export function ChannelMutateDrawer({
   // Submit handler
   const onSubmit = useCallback(
     async (data: ChannelFormValues) => {
+      if (isChannelDataPending) {
+        toast.info(t('Loading...'))
+        return
+      }
+
       // 诊断日志：确认提交事件已到达处理器（用于排查“点击更新无反应”类问题）
+      // eslint-disable-next-line no-console
       console.info('[ChannelForm] submit start', {
         editing: isEditing,
         channelId: currentRow?.id ?? null,
@@ -1152,6 +1176,7 @@ export function ChannelMutateDrawer({
             handleSuccess()
           } else {
             // 业务失败由 axios 拦截器统一 toast，这里补一条日志便于线上排查
+            // eslint-disable-next-line no-console
             console.warn('[ChannelForm] update rejected by server', response)
           }
         } else {
@@ -1162,10 +1187,12 @@ export function ChannelMutateDrawer({
             toast.success(t(SUCCESS_MESSAGES.CREATED))
             handleSuccess()
           } else {
+            // eslint-disable-next-line no-console
             console.warn('[ChannelForm] create rejected by server', response)
           }
         }
       } catch (error: unknown) {
+        // eslint-disable-next-line no-console
         console.error('[ChannelForm] submit request error', error)
         toast.error(getErrorMessage(error) || t(ERROR_MESSAGES.CREATE_FAILED))
       } finally {
@@ -1174,6 +1201,7 @@ export function ChannelMutateDrawer({
     },
     [
       isEditing,
+      isChannelDataPending,
       currentRow,
       isMultiKeyChannel,
       form,
@@ -1194,6 +1222,7 @@ export function ChannelMutateDrawer({
         field,
         message: (error as { message?: string })?.message ?? 'invalid',
       }))
+      // eslint-disable-next-line no-console
       console.error('[ChannelForm] validation failed', {
         channelId: currentRow?.id ?? null,
         advancedSettingsOpen,
@@ -4236,7 +4265,11 @@ export function ChannelMutateDrawer({
             >
               {t('Cancel')}
             </SheetClose>
-            <Button form='channel-form' type='submit' disabled={isSubmitting}>
+            <Button
+              form='channel-form'
+              type='submit'
+              disabled={isSubmitting || isChannelDataPending}
+            >
               {isSubmitting && (
                 <Loader2 className='mr-2 h-4 w-4 animate-spin' />
               )}
@@ -4270,11 +4303,7 @@ export function ChannelMutateDrawer({
         redirectModels={redirectModelList}
         redirectSourceModels={redirectModelKeyList}
         customFetcher={!isEditing ? createModeFetcher : undefined}
-        existingModelsOverride={
-          !isEditing
-            ? parseModelsString(form.getValues('models') || '')
-            : undefined
-        }
+        existingModelsOverride={currentModelsArray}
       />
 
       <SecureVerificationDialog

@@ -120,8 +120,48 @@ type overwriteField struct {
 }
 
 type syncRequest struct {
-	Overwrite []overwriteField `json:"overwrite"`
-	Locale    string           `json:"locale"`
+	Overwrite             []overwriteField `json:"overwrite"`
+	Locale                string           `json:"locale"`
+	ExpectedMissingModels *[]string        `json:"expected_missing_models,omitempty"`
+}
+
+func filterMissingModels(missing []string, modelByName map[string]upstreamModel) []string {
+	filtered := make([]string, 0, len(missing))
+	for _, name := range missing {
+		if _, ok := modelByName[name]; ok {
+			filtered = append(filtered, name)
+		}
+	}
+	return filtered
+}
+
+func sameModelNameSet(a, b []string) bool {
+	normalize := func(models []string) []string {
+		set := make(map[string]struct{}, len(models))
+		for _, name := range models {
+			name = strings.TrimSpace(name)
+			if name != "" {
+				set[name] = struct{}{}
+			}
+		}
+		normalized := make([]string, 0, len(set))
+		for name := range set {
+			normalized = append(normalized, name)
+		}
+		sort.Strings(normalized)
+		return normalized
+	}
+
+	left, right := normalize(a), normalize(b)
+	if len(left) != len(right) {
+		return false
+	}
+	for i := range left {
+		if left[i] != right[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func newHTTPClient() *http.Client {
@@ -385,7 +425,8 @@ func SyncUpstreamModels(c *gin.Context) {
 	}
 
 	// 若既无缺失模型需要创建，也未指定覆盖更新字段，则无需请求上游数据，直接返回
-	if len(missing) == 0 && len(req.Overwrite) == 0 {
+	// 提供预览快照时仍需拉取上游并校验，避免快照中的模型已不再缺失时被误判为成功
+	if req.ExpectedMissingModels == nil && len(missing) == 0 && len(req.Overwrite) == 0 {
 		modelsURL, vendorsURL := getUpstreamURLs(req.Locale)
 		c.JSON(http.StatusOK, gin.H{
 			"success": true,
@@ -456,6 +497,25 @@ func SyncUpstreamModels(c *gin.Context) {
 	for _, m := range modelsEnv.Data {
 		if m.ModelName != "" {
 			modelByName[m.ModelName] = m
+		}
+	}
+
+	// 与预览使用同一 locale 的上游数据和相同的缺失模型过滤逻辑。
+	// 快照不一致时必须在任何模型、vendor 创建或覆盖更新之前终止。
+	if req.ExpectedMissingModels != nil {
+		missing, err = model.GetMissingModels()
+		if err != nil {
+			common.SysError("failed to get missing models: " + err.Error())
+			c.JSON(http.StatusOK, gin.H{"success": false, "message": "获取模型列表失败，请稍后重试"})
+			return
+		}
+		currentMissing := filterMissingModels(missing, modelByName)
+		if !sameModelNameSet(*req.ExpectedMissingModels, currentMissing) {
+			c.JSON(http.StatusOK, gin.H{
+				"success": false,
+				"message": "上游模型差异已发生变化，请重新预览后再同步",
+			})
+			return
 		}
 	}
 
@@ -761,12 +821,7 @@ func SyncUpstreamPreview(c *gin.Context) {
 
 	// 3) 缺失且上游存在的模型
 	missingList, _ := model.GetMissingModels()
-	var missing []string
-	for _, name := range missingList {
-		if _, ok := modelByName[name]; ok {
-			missing = append(missing, name)
-		}
-	}
+	missing := filterMissingModels(missingList, modelByName)
 
 	// 3.1) 缺失模型对应的待创建 vendor
 	missingVendors := make([]string, 0)

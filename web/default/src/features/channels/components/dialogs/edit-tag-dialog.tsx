@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Loader2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
@@ -72,9 +72,32 @@ export function EditTagDialog({ open, onOpenChange }: EditTagDialogProps) {
   const [modelMapping, setModelMapping] = useState('')
   const [selectedGroups, setSelectedGroups] = useState<string[]>([])
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [modelsDirty, setModelsDirty] = useState(false)
+  const [initializedModelsAt, setInitializedModelsAt] = useState(0)
+  const [previousSession, setPreviousSession] = useState({ open, currentTag })
+
+  if (
+    previousSession.open !== open ||
+    previousSession.currentTag !== currentTag
+  ) {
+    setPreviousSession({ open, currentTag })
+    if (open && currentTag) {
+      setModelsDirty(false)
+      setInitializedModelsAt(0)
+      setNewTag(currentTag)
+      setModelMapping('')
+      setSelectedModels([])
+      setSelectedGroups([])
+      setCustomModel('')
+    }
+  }
 
   // Fetch tag models
-  const { data: tagModelsData, isLoading: isLoadingTagModels } = useQuery({
+  const {
+    data: tagModelsData,
+    dataUpdatedAt: tagModelsDataUpdatedAt,
+    isFetching: isFetchingTagModels,
+  } = useQuery({
     queryKey: ['tag-models', currentTag],
     queryFn: () => (currentTag ? getTagModels(currentTag) : null),
     enabled: open && !!currentTag,
@@ -98,23 +121,21 @@ export function EditTagDialog({ open, onOpenChange }: EditTagDialogProps) {
     allModelsData?.data?.map((m) => m.id).filter(Boolean) || []
   const availableGroups = groupsData?.data || []
 
-  // Initialize form when tag changes
-  useEffect(() => {
-    if (open && currentTag) {
-      setNewTag(currentTag)
-      setModelMapping('')
-      setSelectedGroups([])
-      setCustomModel('')
-
-      // Load tag models
-      if (tagModelsData?.data) {
-        const models = tagModelsData.data.split(',').filter(Boolean)
-        setSelectedModels(models)
-      } else {
-        setSelectedModels([])
-      }
-    }
-  }, [open, currentTag, tagModelsData])
+  // Only a completed fetch may initialize models; late responses must not
+  // overwrite changes made after the editor became dirty.
+  // 业务失败（success=false）没有可用的模型基线，不能当作空列表初始化
+  if (
+    open &&
+    currentTag &&
+    !isFetchingTagModels &&
+    !modelsDirty &&
+    tagModelsData?.success !== false &&
+    tagModelsDataUpdatedAt > initializedModelsAt
+  ) {
+    setInitializedModelsAt(tagModelsDataUpdatedAt)
+    const models = tagModelsData?.data?.split(',').filter(Boolean) || []
+    setSelectedModels(models)
+  }
 
   const handleAddCustomModel = () => {
     if (!customModel.trim()) return
@@ -126,6 +147,7 @@ export function EditTagDialog({ open, onOpenChange }: EditTagDialogProps) {
       .filter((m) => !selectedModels.includes(m))
 
     if (modelsToAdd.length > 0) {
+      setModelsDirty(true)
       setSelectedModels([...selectedModels, ...modelsToAdd])
       toast.success(
         t('Added {{count}} model(s)', { count: modelsToAdd.length })
@@ -137,6 +159,7 @@ export function EditTagDialog({ open, onOpenChange }: EditTagDialogProps) {
   }
 
   const handleRemoveModel = (model: string) => {
+    setModelsDirty(true)
     setSelectedModels(selectedModels.filter((m) => m !== model))
   }
 
@@ -160,7 +183,9 @@ export function EditTagDialog({ open, onOpenChange }: EditTagDialogProps) {
   }
 
   const handleSubmit = async () => {
-    if (!currentTag) return
+    // 模型基线未成功加载时禁止保存：models 是整体覆盖，
+    // 在不完整的清单上保存会把渠道原有的其他模型全部冲掉
+    if (!currentTag || isFetchingTagModels || initializedModelsAt === 0) return
     if (!validateForm()) return
 
     // Check if anything changed
@@ -201,6 +226,8 @@ export function EditTagDialog({ open, onOpenChange }: EditTagDialogProps) {
 
       if (response.success) {
         toast.success(t('Tag updated successfully'))
+        queryClient.removeQueries({ queryKey: ['tag-models'] })
+        queryClient.removeQueries({ queryKey: channelsQueryKeys.details() })
         queryClient.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
         onOpenChange(false)
       } else {
@@ -264,7 +291,7 @@ export function EditTagDialog({ open, onOpenChange }: EditTagDialogProps) {
                 </span>
               </Label>
 
-              {isLoadingTagModels ? (
+              {isFetchingTagModels ? (
                 <div className='flex items-center gap-2 py-4'>
                   <Loader2 className='h-4 w-4 animate-spin' />
                   <span className='text-muted-foreground text-sm'>
@@ -304,6 +331,7 @@ export function EditTagDialog({ open, onOpenChange }: EditTagDialogProps) {
                       onValueChange={(value) => {
                         if (value === null) return
                         if (!selectedModels.includes(value)) {
+                          setModelsDirty(true)
                           setSelectedModels([...selectedModels, value])
                         }
                       }}
@@ -435,7 +463,12 @@ export function EditTagDialog({ open, onOpenChange }: EditTagDialogProps) {
           <Button variant='outline' onClick={handleClose}>
             {t('Cancel')}
           </Button>
-          <Button onClick={handleSubmit} disabled={isSubmitting}>
+          <Button
+            onClick={handleSubmit}
+            disabled={
+              isSubmitting || isFetchingTagModels || initializedModelsAt === 0
+            }
+          >
             {isSubmitting && <Loader2 className='mr-2 h-4 w-4 animate-spin' />}
             {t('Save Changes')}
           </Button>

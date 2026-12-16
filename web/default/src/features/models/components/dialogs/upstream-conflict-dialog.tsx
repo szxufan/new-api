@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useEffect, useMemo, useState, useCallback } from 'react'
+import { useEffect, useMemo, useState, useCallback, useRef } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import {
   flexRender,
@@ -151,8 +151,11 @@ export function UpstreamConflictDialog({
   const [rowSelection, setRowSelection] = useState<RowSelectionState>({})
   const [pageSize, setPageSize] = useState(10)
   const [pageIndex, setPageIndex] = useState(0)
+  const requestGenerationRef = useRef(0)
 
   useEffect(() => {
+    requestGenerationRef.current += 1
+    setIsSubmitting(false)
     if (open) {
       setRowSelection({})
       setSearch('')
@@ -447,6 +450,7 @@ export function UpstreamConflictDialog({
       return
     }
 
+    const requestGeneration = ++requestGenerationRef.current
     setIsSubmitting(true)
     try {
       const response = await applyUpstreamOverwrite({
@@ -454,20 +458,27 @@ export function UpstreamConflictDialog({
         locale: syncWizardOptions.locale,
         source: syncWizardOptions.source,
       })
+      // 服务端已完成写入，即使弹窗已关闭或已进入新一轮请求也要刷新列表缓存
+      if (response.success) {
+        queryClient.invalidateQueries({ queryKey: modelsQueryKeys.lists() })
+        queryClient.invalidateQueries({ queryKey: vendorsQueryKeys.lists() })
+      }
+      if (requestGeneration !== requestGenerationRef.current) return
 
       if (response.success) {
         toast.success(t('Selected conflicts were overwritten successfully.'))
-        queryClient.invalidateQueries({ queryKey: modelsQueryKeys.lists() })
-        queryClient.invalidateQueries({ queryKey: vendorsQueryKeys.lists() })
         setUpstreamConflicts([])
         onOpenChange(false)
       } else {
         toast.error(response.message || t('Failed to apply overwrite.'))
       }
     } catch (error: unknown) {
+      if (requestGeneration !== requestGenerationRef.current) return
       toast.error((error as Error)?.message || t('Failed to apply overwrite.'))
     } finally {
-      setIsSubmitting(false)
+      if (requestGeneration === requestGenerationRef.current) {
+        setIsSubmitting(false)
+      }
     }
   }
 

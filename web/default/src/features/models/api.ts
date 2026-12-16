@@ -188,6 +188,7 @@ export async function syncUpstream(params?: {
   locale?: SyncLocale
   source?: SyncSource
   overwrite?: SyncOverwritePayload[]
+  expected_missing_models?: string[]
 }): Promise<SyncUpstreamResponse> {
   const res = await api.post('/api/models/sync_upstream', params)
   return res.data

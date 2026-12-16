@@ -79,7 +79,7 @@ export function FetchModelsDialog({
   existingModelsOverride,
 }: FetchModelsDialogProps) {
   const { t } = useTranslation()
-  const { currentRow } = useChannels()
+  const { currentRow, setCurrentRow } = useChannels()
   const queryClient = useQueryClient()
   const [isFetching, setIsFetching] = useState(false)
   const [isSaving, setIsSaving] = useState(false)
@@ -126,13 +126,6 @@ export function FetchModelsDialog({
     })
   }, [fetchedModelSet, redirectSourceKeysSet, searchKeyword, selectedModels])
 
-  useEffect(() => {
-    if (open && (currentRow || customFetcher)) {
-      handleFetchModels()
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, currentRow?.id, customFetcher])
-
   const handleFetchModels = async () => {
     if (!currentRow && !customFetcher) return
 
@@ -165,6 +158,15 @@ export function FetchModelsDialog({
     }
   }
 
+  // 打开时拉取上游模型；handleFetchModels 需先声明，避免 effect 引用未初始化的变量
+  useEffect(() => {
+    if (open && (currentRow || customFetcher)) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- 打开即发起请求，加载态需在首个 await 之前置位
+      handleFetchModels()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, currentRow?.id, customFetcher])
+
   const handleSave = async () => {
     // If onModelsSelected callback is provided, use it (form filling mode)
     if (onModelsSelected) {
@@ -183,6 +185,7 @@ export function FetchModelsDialog({
         models: modelsString,
       })
       if (response.success) {
+        setCurrentRow({ ...currentRow, models: modelsString })
         toast.success(t('Models updated successfully'))
         queryClient.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
         onOpenChange(false)

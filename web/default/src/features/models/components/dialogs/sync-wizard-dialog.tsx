@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, Loader2, RefreshCw, TriangleAlert } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
@@ -76,9 +76,18 @@ export function SyncWizardDialog({
   const [source, setSource] = useState<SyncSource>('official')
   const [step, setStep] = useState<SyncStep>('options')
   const [preview, setPreview] = useState<SyncDiffData | null>(null)
+  const [previewOptions, setPreviewOptions] = useState<{
+    locale: SyncLocale
+    source: SyncSource
+  } | null>(null)
   const [isPreviewing, setIsPreviewing] = useState(false)
   const [isSyncing, setIsSyncing] = useState(false)
   const [prevOpen, setPrevOpen] = useState(open)
+  const requestGenerationRef = useRef(0)
+
+  useEffect(() => {
+    requestGenerationRef.current += 1
+  }, [open])
 
   // Get translated options
   const SYNC_SOURCE_OPTIONS = getSyncSourceOptions(t)
@@ -87,6 +96,8 @@ export function SyncWizardDialog({
   // 打开向导时重置选项与步骤（渲染期调整状态，避免 effect 内同步 setState）
   if (open !== prevOpen) {
     setPrevOpen(open)
+    setIsPreviewing(false)
+    setIsSyncing(false)
     if (open) {
       setLocale(syncWizardOptions.locale || 'zh')
       const preferredSource = SYNC_SOURCE_OPTIONS.find(
@@ -99,6 +110,7 @@ export function SyncWizardDialog({
       )
       setStep('options')
       setPreview(null)
+      setPreviewOptions(null)
     }
   }
 
@@ -123,45 +135,71 @@ export function SyncWizardDialog({
     conflicts.length === 0
 
   const handlePreview = async () => {
+    const requestGeneration = ++requestGenerationRef.current
+    const requestedOptions = { locale, source }
     setIsPreviewing(true)
     try {
-      setSyncWizardOptions({ locale, source })
-      const previewRes = await previewUpstreamDiff({ locale, source })
+      setSyncWizardOptions(requestedOptions)
+      const previewRes = await previewUpstreamDiff(requestedOptions)
+      if (requestGeneration !== requestGenerationRef.current) return
 
       if (!previewRes.success) {
         throw new Error(previewRes.message || 'Failed to preview upstream diff')
       }
 
       setPreview(previewRes.data || {})
+      setPreviewOptions(requestedOptions)
       setStep('confirm')
     } catch (error: unknown) {
+      if (requestGeneration !== requestGenerationRef.current) return
       toast.error((error as Error)?.message || 'Sync failed')
     } finally {
-      setIsPreviewing(false)
+      if (requestGeneration === requestGenerationRef.current) {
+        setIsPreviewing(false)
+      }
     }
   }
 
   // 二次确认后才真正执行导入
   const handleConfirm = async () => {
-    if (nothingToSync) {
-      return
-    }
+    if (nothingToSync || !previewOptions) return
+    const requestGeneration = ++requestGenerationRef.current
+    const confirmedOptions = previewOptions
+    const expectedMissingModels = [...missingModels]
     setIsSyncing(true)
     try {
-      setSyncWizardOptions({ locale, source })
+      setSyncWizardOptions(confirmedOptions)
 
       let createdModels = 0
       let createdVendors = 0
       if (missingModels.length > 0 || missingVendors.length > 0) {
-        const response = await syncUpstream({ locale, source })
+        const response = await syncUpstream({
+          ...confirmedOptions,
+          expected_missing_models: expectedMissingModels,
+        })
+        // 服务端已完成写入，即使弹窗已关闭或已进入新一轮请求也要刷新列表缓存
+        if (response.success) {
+          queryClient.invalidateQueries({ queryKey: modelsQueryKeys.lists() })
+          queryClient.invalidateQueries({ queryKey: vendorsQueryKeys.lists() })
+        }
+        if (requestGeneration !== requestGenerationRef.current) return
         if (!response.success) {
           toast.error(response.message || 'Sync failed')
           return
         }
         createdModels = response.data?.created_models || 0
         createdVendors = response.data?.created_vendors || 0
-        queryClient.invalidateQueries({ queryKey: modelsQueryKeys.lists() })
-        queryClient.invalidateQueries({ queryKey: vendorsQueryKeys.lists() })
+        // skipped_models 还包含本地缺失但上游没有的模型，它们不在预览清单里，不算导入失败
+        const skippedModels = (response.data?.skipped_models || []).filter(
+          (name) => expectedMissingModels.includes(name)
+        )
+        if (skippedModels.length > 0) {
+          toast.warning(
+            t('Some models could not be imported: {{models}}', {
+              models: skippedModels.join(', '),
+            })
+          )
+        }
         if (response.data?.capabilities_available === false) {
           toast.warning(
             t(
@@ -171,6 +209,7 @@ export function SyncWizardDialog({
         }
       }
 
+      if (requestGeneration !== requestGenerationRef.current) return
       if (conflicts.length > 0) {
         if (createdModels > 0 || createdVendors > 0) {
           toast.info(
@@ -193,9 +232,12 @@ export function SyncWizardDialog({
       )
       onOpenChange(false)
     } catch (error: unknown) {
+      if (requestGeneration !== requestGenerationRef.current) return
       toast.error((error as Error)?.message || 'Sync failed')
     } finally {
-      setIsSyncing(false)
+      if (requestGeneration === requestGenerationRef.current) {
+        setIsSyncing(false)
+      }
     }
   }
 
@@ -211,6 +253,7 @@ export function SyncWizardDialog({
         <RadioGroup
           value={source}
           onValueChange={(value) => {
+            if (isPreviewing) return
             const selected = SYNC_SOURCE_OPTIONS.find(
               (option) => option.value === value
             )
@@ -238,7 +281,7 @@ export function SyncWizardDialog({
                   <RadioGroupItem
                     value={option.value}
                     id={`sync-source-${option.value}`}
-                    disabled={isDisabled}
+                    disabled={isDisabled || isPreviewing}
                   />
                   <div className='space-y-1'>
                     <div className='flex items-center gap-2'>
@@ -266,7 +309,9 @@ export function SyncWizardDialog({
         <Label className='text-base'>{t('Select Language')}</Label>
         <RadioGroup
           value={locale}
-          onValueChange={(v) => setLocale(v as SyncLocale)}
+          onValueChange={(v) => {
+            if (!isPreviewing) setLocale(v as SyncLocale)
+          }}
           className='grid gap-3 sm:grid-cols-3'
         >
           {SYNC_LOCALE_OPTIONS.map((option) => (
@@ -277,6 +322,7 @@ export function SyncWizardDialog({
               <RadioGroupItem
                 value={option.value}
                 id={`locale-${option.value}`}
+                disabled={isPreviewing}
               />
               <Label
                 htmlFor={`locale-${option.value}`}
