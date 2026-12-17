@@ -93,4 +93,6 @@ const (
 	ContextKeyVirtualModelId ContextKey = "virtual_model_id"
 	// ContextKeyVirtualBranch 标记当前为虚拟模型分支请求，分支内跳过独立计费
 	ContextKeyVirtualBranch ContextKey = "virtual_branch"
+	// ContextKeyToolShimParserCall 标记当前为工具调用降级 shim 的解析模型分支，解析器自身不再叠加 shim（避免递归）
+	ContextKeyToolShimParserCall ContextKey = "tool_shim_parser_call"
 )

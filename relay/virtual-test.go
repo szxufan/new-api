@@ -18,7 +18,6 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 
 	"github.com/gin-gonic/gin"
-	"github.com/tidwall/gjson"
 )
 
 // VirtualModelTestTargetResult 虚拟模型测试中单个子模型（或聚合模型）的结果
@@ -29,7 +28,7 @@ type VirtualModelTestTargetResult struct {
 	Success      bool   `json:"success"`          // 分支是否成功
 	FirstTokenMs int64  `json:"first_token_ms"`   // 首次写出耗时（非流式≈总耗时）
 	ElapsedMs    int64  `json:"elapsed_ms"`       // 分支整体耗时
-	Answer       string `json:"answer,omitempty"` // 提取的回答文本（流式模式下不提取）
+	Answer       string `json:"answer,omitempty"` // 提取的回答文本，含工具调用提案（流式模式下不提取）
 	Error        string `json:"error,omitempty"`
 }
 
@@ -244,9 +243,9 @@ func runVirtualQualityTest(c *gin.Context, info *relaycommon.RelayInfo, vm *mode
 		timer.Stop()
 	}
 
-	// 组装每个子模型的结果并收集非空回答
+	// 组装每个子模型的结果并收集非空回答（含仅工具调用提案的分支）
 	targetResults := make([]VirtualModelTestTargetResult, n)
-	candidates := make([]int, 0, n)
+	candidates := make([]qualityCandidate, 0, n)
 	for i := range targetResults {
 		targetResults[i] = VirtualModelTestTargetResult{
 			Index:        i,
@@ -267,14 +266,14 @@ func runVirtualQualityTest(c *gin.Context, info *relaycommon.RelayInfo, vm *mode
 			tr.Error = out.err.Error()
 			continue
 		}
-		answer := gjson.GetBytes(out.body, "choices.0.message.content").String()
-		if strings.TrimSpace(answer) == "" {
+		cand, ok := extractQualityCandidate(targets[out.idx].Model, out.body)
+		if !ok {
 			tr.Error = "分支返回了空回答，未参与聚合"
 			continue
 		}
 		tr.Success = true
-		tr.Answer = answer
-		candidates = append(candidates, out.idx)
+		tr.Answer = formatTestAnswer(cand)
+		candidates = append(candidates, cand)
 	}
 	result.Targets = targetResults
 
@@ -293,15 +292,11 @@ func runVirtualQualityTest(c *gin.Context, info *relaycommon.RelayInfo, vm *mode
 	}
 
 	// 组装聚合指令（与生产一致的模板替换逻辑）
-	var sb strings.Builder
-	for _, idx := range candidates {
-		sb.WriteString(fmt.Sprintf("[Model %s]:\n%s\n\n", targets[idx].Model, targetResults[idx].Answer))
-	}
 	template := agg.PromptTemplate
 	if strings.TrimSpace(template) == "" {
 		template = defaultAggregatorPromptTemplate
 	}
-	aggInstruction := strings.ReplaceAll(template, "{{answers}}", sb.String())
+	aggInstruction := strings.ReplaceAll(template, "{{answers}}", buildQualityAnswers(candidates))
 
 	textReq, ok := info.Request.(*dto.GeneralOpenAIRequest)
 	if !ok {
@@ -352,6 +347,29 @@ func runVirtualTestBranch(c *gin.Context, info *relaycommon.RelayInfo, target mo
 	return runVirtualTestBranchWithRequest(c, info, target, branchReq, idx)
 }
 
+// formatToolCallProposals 把工具调用提案渲染为测试结果中的可读文本
+func formatToolCallProposals(calls []dto.ToolCallRequest) string {
+	lines := make([]string, 0, len(calls))
+	for _, call := range calls {
+		lines = append(lines, fmt.Sprintf("%s(%s)", call.Function.Name, normalizeArgumentsJSON(call.Function.Arguments)))
+	}
+	return strings.Join(lines, "\n")
+}
+
+// formatTestAnswer 把分支回答渲染为测试结果中的可读文本：文本在前，工具调用提案附在后。
+// 聚合模型实际会拿到提案，这里一并展示，避免"文本 + 工具调用"的分支只看得到文字
+func formatTestAnswer(cand qualityCandidate) string {
+	answer := strings.TrimSpace(cand.content)
+	if len(cand.toolCalls) == 0 {
+		return answer
+	}
+	proposals := formatToolCallProposals(cand.toolCalls)
+	if answer == "" {
+		return proposals
+	}
+	return answer + "\n\n" + proposals
+}
+
 // runVirtualTestBranchWithRequest 执行已构造好的分支请求，测量首响应与总耗时并提取回答
 func runVirtualTestBranchWithRequest(c *gin.Context, info *relaycommon.RelayInfo, target model.VirtualModelTarget, branchReq *dto.GeneralOpenAIRequest, idx int) VirtualModelTestTargetResult {
 	start := time.Now()
@@ -369,6 +387,8 @@ func runVirtualTestBranchWithRequest(c *gin.Context, info *relaycommon.RelayInfo
 		return res
 	}
 	res.Success = true
-	res.Answer = strings.TrimSpace(gjson.GetBytes(writer.buf.Bytes(), "choices.0.message.content").String())
+	// 流式响应体不是 JSON，提取不到内容，Answer 保持为空
+	cand, _ := extractQualityCandidate(target.Model, writer.buf.Bytes())
+	res.Answer = formatTestAnswer(cand)
 	return res
 }

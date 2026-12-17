@@ -310,12 +310,29 @@ func TestApplyToolCallShimRequestGate(t *testing.T) {
 		t.Fatalf("invalid mapping should disable shim")
 	}
 
-	// 虚拟分支守卫 → 不启用
+	// 虚拟模型分支：仅带虚拟分支标记不再关闭 shim，按渠道配置照常启用
 	c = newShimTestContext(t)
 	common.SetContextKey(c, constant.ContextKeyVirtualBranch, true)
 	info = newShimTestInfo(`{"or-free": "parser-model"}`)
-	if state := applyToolCallShimRequest(c, info, req); state != nil {
-		t.Fatalf("virtual branch should disable shim")
+	virtualReq := &dto.GeneralOpenAIRequest{Model: "or-free", Tools: tools, Messages: []dto.Message{{Role: "user", Content: "hi"}}}
+	state := applyToolCallShimRequest(c, info, virtualReq)
+	if state == nil {
+		t.Fatalf("virtual branch should keep shim enabled")
+	}
+	if state.ParserModel != "parser-model" {
+		t.Errorf("parser model = %s", state.ParserModel)
+	}
+
+	// 解析器自身调用守卫 → 不启用（避免递归）
+	c = newShimTestContext(t)
+	common.SetContextKey(c, constant.ContextKeyVirtualBranch, true)
+	common.SetContextKey(c, constant.ContextKeyToolShimParserCall, true)
+	parserReq := &dto.GeneralOpenAIRequest{Model: "or-free", Tools: tools, Messages: []dto.Message{{Role: "user", Content: "hi"}}}
+	if state := applyToolCallShimRequest(c, info, parserReq); state != nil {
+		t.Fatalf("parser call should disable shim")
+	}
+	if parserReq.Tools == nil {
+		t.Errorf("parser call request must not be rewritten")
 	}
 
 	// 命中：映射 + tools → 启用并改写
@@ -330,7 +347,7 @@ func TestApplyToolCallShimRequestGate(t *testing.T) {
 			{Role: "user", Content: "weather?"},
 		},
 	}
-	state := applyToolCallShimRequest(c, info, req)
+	state = applyToolCallShimRequest(c, info, req)
 	if state == nil {
 		t.Fatalf("shim should be enabled")
 	}

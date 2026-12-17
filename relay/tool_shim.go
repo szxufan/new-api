@@ -50,8 +50,8 @@ type toolShimCall struct {
 // applyToolCallShimRequest 判断是否启用工具调用降级并改写请求。
 // 返回 nil 表示不启用（渠道未配置映射、模型未命中、或请求与工具无关）。
 func applyToolCallShimRequest(c *gin.Context, info *relaycommon.RelayInfo, request *dto.GeneralOpenAIRequest) *toolShimState {
-	// 虚拟模型分支（含解析器调用自身）不再叠加 shim，避免递归
-	if common.GetContextKeyBool(c, constant.ContextKeyVirtualBranch) {
+	// 解析器自身的分支不再叠加 shim，避免递归（虚拟模型的子模型/聚合模型分支照常按渠道配置启用）
+	if common.GetContextKeyBool(c, constant.ContextKeyToolShimParserCall) {
 		return nil
 	}
 	mapping := info.ModelParserMapping
@@ -455,8 +455,13 @@ func callParserModel(c *gin.Context, info *relaycommon.RelayInfo, state *toolShi
 	ctx, cancel := context.WithTimeout(c.Request.Context(), parserCallTimeout)
 	defer cancel()
 
+	// 解析器分支打上独立标记：runVirtualBranch 内部的 c.Copy() 会把标记带入分支上下文，
+	// 保证解析器自身不再叠加 shim（避免递归），其余虚拟模型分支不受影响
+	parserCtx := c.Copy()
+	common.SetContextKey(parserCtx, constant.ContextKeyToolShimParserCall, true)
+
 	writer := newCaptureWriter()
-	outcome := runVirtualBranch(c, info, model.VirtualModelTarget{Model: state.ParserModel}, parserReq, writer, ctx, 0)
+	outcome := runVirtualBranch(parserCtx, info, model.VirtualModelTarget{Model: state.ParserModel}, parserReq, writer, ctx, 0)
 
 	var parserUsage *dto.Usage
 	if outcome.info != nil {

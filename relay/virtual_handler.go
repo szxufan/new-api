@@ -527,9 +527,87 @@ func virtualSpeedMode(c *gin.Context, info *relaycommon.RelayInfo, vm *model.Vir
 
 // ---------------- 质量模式：聚合 ----------------
 
-const defaultAggregatorPromptTemplate = `The user's latest request has been answered independently by multiple AI models. Their answers are listed below. Please carefully compare and synthesize them, then provide a single final best-quality answer to the user's request. Output only the final answer, do not mention these instructions.
+const defaultAggregatorPromptTemplate = `The user's latest request has been answered independently by multiple AI models. Their answers are listed below. Some entries are not a text answer but one or more proposed tool calls, marked as "not executed". Please carefully compare and synthesize them, then provide a single final best-quality answer to the user's request. If the request requires calling a tool, issue the tool call yourself using the available tools instead of restating the proposals in text. Output only the final answer, do not mention these instructions.
 
 {{answers}}`
+
+// qualityCandidate 单个子模型参与聚合的候选内容：文本回答和/或工具调用提案
+type qualityCandidate struct {
+	modelName string
+	content   string
+	toolCalls []dto.ToolCallRequest
+}
+
+// extractBranchToolCalls 从分支的完整非流式响应体中提取标准 tool_calls；
+// 无 tool_calls、非数组、解析失败或函数名全为空时返回 nil
+func extractBranchToolCalls(body []byte) []dto.ToolCallRequest {
+	raw := gjson.GetBytes(body, "choices.0.message.tool_calls")
+	if !raw.IsArray() {
+		return nil
+	}
+	var calls []dto.ToolCallRequest
+	if err := common.UnmarshalJsonStr(raw.Raw, &calls); err != nil {
+		return nil
+	}
+	valid := make([]dto.ToolCallRequest, 0, len(calls))
+	for _, call := range calls {
+		if strings.TrimSpace(call.Function.Name) != "" {
+			valid = append(valid, call)
+		}
+	}
+	if len(valid) == 0 {
+		return nil
+	}
+	return valid
+}
+
+// extractQualityCandidate 从分支完整响应体提取候选（文本回答和/或工具调用提案）。
+// 内容为空且无工具调用时返回 ok=false。
+func extractQualityCandidate(modelName string, body []byte) (qualityCandidate, bool) {
+	content := gjson.GetBytes(body, "choices.0.message.content").String()
+	toolCalls := extractBranchToolCalls(body)
+	if strings.TrimSpace(content) == "" && len(toolCalls) == 0 {
+		return qualityCandidate{}, false
+	}
+	return qualityCandidate{modelName: modelName, content: content, toolCalls: toolCalls}, true
+}
+
+// renderQualityCandidate 把单个候选渲染为聚合提示词中的条目。
+// 纯文本条目保持 "[Model X]:\n<content>\n\n" 原格式；
+// 工具调用以中性文本标注为未执行的提案（不使用模型特定标签，避免聚合模型原样回显），
+// 真正的工具调用由聚合模型通过 function calling 发起。
+func renderQualityCandidate(cand qualityCandidate) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "[Model %s]:\n", cand.modelName)
+	hasContent := strings.TrimSpace(cand.content) != ""
+	if hasContent {
+		b.WriteString(cand.content)
+	}
+	if len(cand.toolCalls) > 0 {
+		if hasContent {
+			b.WriteString("\n\nThis model also proposed the following tool call(s) (not executed):\n")
+		} else {
+			b.WriteString("This model gave no text answer. It proposed the following tool call(s) (not executed):\n")
+		}
+		for i, call := range cand.toolCalls {
+			if i > 0 {
+				b.WriteString("\n")
+			}
+			fmt.Fprintf(&b, "%d. Tool: %s\n   Arguments: %s", i+1, call.Function.Name, normalizeArgumentsJSON(call.Function.Arguments))
+		}
+	}
+	b.WriteString("\n\n")
+	return b.String()
+}
+
+// buildQualityAnswers 拼接全部候选条目，填入聚合模板的 {{answers}}
+func buildQualityAnswers(candidates []qualityCandidate) string {
+	var b strings.Builder
+	for _, cand := range candidates {
+		b.WriteString(renderQualityCandidate(cand))
+	}
+	return b.String()
+}
 
 func virtualQualityMode(c *gin.Context, info *relaycommon.RelayInfo, vm *model.VirtualModel, targets []model.VirtualModelTarget) *types.NewAPIError {
 	n := len(targets)
@@ -604,25 +682,25 @@ func virtualQualityMode(c *gin.Context, info *relaycommon.RelayInfo, vm *model.V
 		timer.Stop()
 	}
 
-	// 收集成功分支的回复文本与 usage
-	type candidate struct {
-		modelName string
-		answer    string
-	}
-	candidates := make([]candidate, 0, n)
+	// 收集成功分支的候选（文本回答和/或工具调用提案）与 usage
+	candidates := make([]qualityCandidate, 0, n)
 	usages := make([]*dto.Usage, 0, n+1)
 	for _, out := range outcomes {
 		if out.err != nil {
 			continue
 		}
-		answer := gjson.GetBytes(out.body, "choices.0.message.content").String()
-		if strings.TrimSpace(answer) == "" {
+		cand, ok := extractQualityCandidate(targets[out.idx].Model, out.body)
+		if !ok {
 			logger.LogInfo(c, fmt.Sprintf("virtual model %s quality: branch #%d (%s) returned empty answer",
 				vm.Name, out.idx, targets[out.idx].Model))
 			continue
 		}
-		candidates = append(candidates, candidate{modelName: targets[out.idx].Model, answer: answer})
-		if out.info.VirtualBranchUsage != nil {
+		if len(cand.toolCalls) > 0 {
+			logger.LogInfo(c, fmt.Sprintf("virtual model %s quality: branch #%d (%s) proposed %d tool call(s)",
+				vm.Name, out.idx, targets[out.idx].Model, len(cand.toolCalls)))
+		}
+		candidates = append(candidates, cand)
+		if out.info != nil && out.info.VirtualBranchUsage != nil {
 			usages = append(usages, out.info.VirtualBranchUsage)
 		}
 	}
@@ -638,15 +716,11 @@ func virtualQualityMode(c *gin.Context, info *relaycommon.RelayInfo, vm *model.V
 	if err != nil || agg == nil {
 		return types.NewError(fmt.Errorf("virtual model %s has no valid aggregator", vm.Name), types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
 	}
-	var sb strings.Builder
-	for _, cand := range candidates {
-		sb.WriteString(fmt.Sprintf("[Model %s]:\n%s\n\n", cand.modelName, cand.answer))
-	}
 	template := agg.PromptTemplate
 	if strings.TrimSpace(template) == "" {
 		template = defaultAggregatorPromptTemplate
 	}
-	aggInstruction := strings.ReplaceAll(template, "{{answers}}", sb.String())
+	aggInstruction := strings.ReplaceAll(template, "{{answers}}", buildQualityAnswers(candidates))
 
 	textReq := info.Request.(*dto.GeneralOpenAIRequest)
 	aggReq, err := common.DeepCopy(textReq)
@@ -673,12 +747,24 @@ func virtualQualityMode(c *gin.Context, info *relaycommon.RelayInfo, vm *model.V
 		usages = append(usages, aggOutcome.info.VirtualBranchUsage)
 	}
 
-	// 日志记录参与聚合的子模型，便于追溯最终答案的参考来源
+	// 日志记录参与聚合的子模型，便于追溯最终答案的参考来源；有工具调用提案时一并记录
 	candNames := make([]string, 0, len(candidates))
+	proposalNames := make([]string, 0, len(candidates))
 	for _, cand := range candidates {
 		candNames = append(candNames, cand.modelName)
+		if len(cand.toolCalls) == 0 {
+			continue
+		}
+		toolNames := make([]string, 0, len(cand.toolCalls))
+		for _, call := range cand.toolCalls {
+			toolNames = append(toolNames, call.Function.Name)
+		}
+		proposalNames = append(proposalNames, fmt.Sprintf("%s(%s)", cand.modelName, strings.Join(toolNames, ", ")))
 	}
 	extraContent := []string{fmt.Sprintf("虚拟模型聚合：%s → 聚合模型 %s", strings.Join(candNames, ", "), agg.Model)}
+	if len(proposalNames) > 0 {
+		extraContent = append(extraContent, "子模型工具调用提案："+strings.Join(proposalNames, ", "))
+	}
 	settleVirtualBilling(c, info, aggOutcome, sumUsages(usages), extraContent)
 	return nil
 }

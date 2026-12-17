@@ -184,9 +184,152 @@ func TestPrepareBranchRequest(t *testing.T) {
 	assert.NotNil(t, apiErr)
 }
 
-// 默认聚合模板必须包含 {{answers}} 占位符
+// 默认聚合模板必须包含 {{answers}} 占位符，并说明工具调用提案由聚合模型自行发起
 func TestDefaultAggregatorPromptTemplate(t *testing.T) {
 	assert.Contains(t, defaultAggregatorPromptTemplate, "{{answers}}")
+	assert.Contains(t, defaultAggregatorPromptTemplate, "not executed")
+	assert.Contains(t, defaultAggregatorPromptTemplate, "issue the tool call yourself using the available tools")
+}
+
+// extractBranchToolCalls：从分支的非流式响应体提取标准 tool_calls
+func TestExtractBranchToolCalls(t *testing.T) {
+	// 纯文本回答 / null / 空数组 / 无 choices
+	assert.Nil(t, extractBranchToolCalls([]byte(`{"choices":[{"message":{"role":"assistant","content":"hi"}}]}`)))
+	assert.Nil(t, extractBranchToolCalls([]byte(`{"choices":[{"message":{"content":null,"tool_calls":null}}]}`)))
+	assert.Nil(t, extractBranchToolCalls([]byte(`{"choices":[{"message":{"tool_calls":[]}}]}`)))
+	assert.Nil(t, extractBranchToolCalls([]byte(`{"id":"x"}`)))
+	assert.Nil(t, extractBranchToolCalls(nil))
+
+	// 解析失败
+	assert.Nil(t, extractBranchToolCalls([]byte(`{"choices":[{"message":{"tool_calls":[{"id":1,"function":"bad"}]}}]}`)))
+
+	// 正常：两个调用，ID / 函数名 / 参数原样保留
+	calls := extractBranchToolCalls([]byte(`{"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"get_weather","arguments":"{\"location\":\"Beijing\"}"}},{"id":"call_2","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"a.txt\"}"}}]},"finish_reason":"tool_calls"}]}`))
+	require.Len(t, calls, 2)
+	assert.Equal(t, "call_1", calls[0].ID)
+	assert.Equal(t, "get_weather", calls[0].Function.Name)
+	assert.Equal(t, `{"location":"Beijing"}`, calls[0].Function.Arguments)
+	assert.Equal(t, "read_file", calls[1].Function.Name)
+
+	// 函数名为空的条目被过滤；全部为空则视为无工具调用
+	calls = extractBranchToolCalls([]byte(`{"choices":[{"message":{"tool_calls":[{"id":"call_1","type":"function","function":{"name":"  ","arguments":"{}"}},{"id":"call_2","type":"function","function":{"name":"get_weather","arguments":"{}"}}]}}]}`))
+	require.Len(t, calls, 1)
+	assert.Equal(t, "get_weather", calls[0].Function.Name)
+	assert.Nil(t, extractBranchToolCalls([]byte(`{"choices":[{"message":{"tool_calls":[{"id":"call_1","type":"function","function":{"name":""}}]}}]}`)))
+}
+
+// renderQualityCandidate：纯文本格式保持不变，工具调用以中性文本标注为未执行的提案
+func TestRenderQualityCandidate(t *testing.T) {
+	// 纯文本：与历史格式逐字节一致
+	got := renderQualityCandidate(qualityCandidate{modelName: "gpt-4o", content: "It is sunny."})
+	assert.Equal(t, "[Model gpt-4o]:\nIt is sunny.\n\n", got)
+
+	// 仅工具调用
+	got = renderQualityCandidate(qualityCandidate{
+		modelName: "deepseek-chat",
+		toolCalls: []dto.ToolCallRequest{
+			{ID: "call_1", Type: "function", Function: dto.FunctionRequest{Name: "get_weather", Arguments: `{"location":"Beijing"}`}},
+		},
+	})
+	assert.Equal(t, "[Model deepseek-chat]:\n"+
+		"This model gave no text answer. It proposed the following tool call(s) (not executed):\n"+
+		"1. Tool: get_weather\n"+
+		"   Arguments: {\"location\":\"Beijing\"}\n\n", got)
+
+	// 文本 + 多个工具调用
+	got = renderQualityCandidate(qualityCandidate{
+		modelName: "gpt-4o",
+		content:   "It is sunny in Beijing today.",
+		toolCalls: []dto.ToolCallRequest{
+			{Type: "function", Function: dto.FunctionRequest{Name: "get_weather", Arguments: `{"location":"Beijing"}`}},
+			{Type: "function", Function: dto.FunctionRequest{Name: "read_file", Arguments: `{"path":"a.txt"}`}},
+		},
+	})
+	assert.Equal(t, "[Model gpt-4o]:\n"+
+		"It is sunny in Beijing today.\n\n"+
+		"This model also proposed the following tool call(s) (not executed):\n"+
+		"1. Tool: get_weather\n"+
+		"   Arguments: {\"location\":\"Beijing\"}\n"+
+		"2. Tool: read_file\n"+
+		"   Arguments: {\"path\":\"a.txt\"}\n\n", got)
+
+	// 仅空白 content 视为无文本回答；空参数与非法参数回退为 {}
+	got = renderQualityCandidate(qualityCandidate{
+		modelName: "m",
+		content:   "  \n",
+		toolCalls: []dto.ToolCallRequest{
+			{Function: dto.FunctionRequest{Name: "get_weather"}},
+			{Function: dto.FunctionRequest{Name: "read_file", Arguments: "not json"}},
+		},
+	})
+	assert.Equal(t, "[Model m]:\n"+
+		"This model gave no text answer. It proposed the following tool call(s) (not executed):\n"+
+		"1. Tool: get_weather\n"+
+		"   Arguments: {}\n"+
+		"2. Tool: read_file\n"+
+		"   Arguments: {}\n\n", got)
+}
+
+// buildQualityAnswers：按候选顺序拼接全部条目
+func TestBuildQualityAnswers(t *testing.T) {
+	assert.Empty(t, buildQualityAnswers(nil))
+
+	got := buildQualityAnswers([]qualityCandidate{
+		{modelName: "a", content: "answer a"},
+		{modelName: "b", toolCalls: []dto.ToolCallRequest{{Function: dto.FunctionRequest{Name: "get_weather", Arguments: "{}"}}}},
+	})
+	assert.Equal(t, "[Model a]:\nanswer a\n\n"+
+		"[Model b]:\n"+
+		"This model gave no text answer. It proposed the following tool call(s) (not executed):\n"+
+		"1. Tool: get_weather\n"+
+		"   Arguments: {}\n\n", got)
+}
+
+// extractQualityCandidate：文本与工具调用任一非空即为候选，全空则 ok=false
+func TestExtractQualityCandidate(t *testing.T) {
+	// 仅工具调用（content 为 null）
+	cand, ok := extractQualityCandidate("m", []byte(`{"choices":[{"message":{"content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"get_weather","arguments":"{}"}}]}}]}`))
+	require.True(t, ok)
+	assert.Equal(t, "m", cand.modelName)
+	assert.Empty(t, cand.content)
+	require.Len(t, cand.toolCalls, 1)
+	assert.Equal(t, "get_weather", cand.toolCalls[0].Function.Name)
+
+	// 仅文本
+	cand, ok = extractQualityCandidate("m", []byte(`{"choices":[{"message":{"content":" hi "}}]}`))
+	require.True(t, ok)
+	assert.Equal(t, " hi ", cand.content)
+	assert.Nil(t, cand.toolCalls)
+
+	// 仅空白 content 且无工具调用 / 无 choices / 空 body → 不是候选
+	_, ok = extractQualityCandidate("m", []byte(`{"choices":[{"message":{"content":"  \n","tool_calls":null}}]}`))
+	assert.False(t, ok)
+	_, ok = extractQualityCandidate("m", []byte(`{"id":"x"}`))
+	assert.False(t, ok)
+	_, ok = extractQualityCandidate("m", nil)
+	assert.False(t, ok)
+}
+
+// formatToolCallProposals：测试结果中的工具调用提案可读文本
+func TestFormatToolCallProposals(t *testing.T) {
+	assert.Empty(t, formatToolCallProposals(nil))
+
+	got := formatToolCallProposals([]dto.ToolCallRequest{
+		{Function: dto.FunctionRequest{Name: "get_weather", Arguments: `{"location":"Beijing"}`}},
+		{Function: dto.FunctionRequest{Name: "read_file"}},
+	})
+	assert.Equal(t, "get_weather({\"location\":\"Beijing\"})\nread_file({})", got)
+}
+
+// formatTestAnswer：文本在前，工具调用提案附在后（聚合模型能拿到的提案，测试结果里也要看得到）
+func TestFormatTestAnswer(t *testing.T) {
+	assert.Empty(t, formatTestAnswer(qualityCandidate{}))
+	assert.Equal(t, "answer a", formatTestAnswer(qualityCandidate{content: "  answer a\n"}))
+
+	calls := []dto.ToolCallRequest{{Function: dto.FunctionRequest{Name: "get_weather", Arguments: `{"location":"Beijing"}`}}}
+	assert.Equal(t, "get_weather({\"location\":\"Beijing\"})", formatTestAnswer(qualityCandidate{toolCalls: calls}))
+	assert.Equal(t, "Let me check the weather.\n\nget_weather({\"location\":\"Beijing\"})",
+		formatTestAnswer(qualityCandidate{content: "Let me check the weather.", toolCalls: calls}))
 }
 
 // inheritBranchModelInfo：参照模型映射机制记录实际采用的模型
