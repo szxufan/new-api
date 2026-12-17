@@ -67,6 +67,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import {
   Tooltip,
   TooltipContent,
@@ -77,6 +78,7 @@ import { DataTablePagination } from '@/components/data-table/pagination'
 import { StatusBadge } from '@/components/status-badge'
 import { formatResponseTime, handleTestChannel } from '../../lib'
 import { useChannels } from '../channels-provider'
+import { ChannelDetailedTestPanel } from './channel-detailed-test-panel'
 
 type ChannelTestDialogProps = {
   open: boolean
@@ -237,6 +239,7 @@ export function ChannelTestDialog({
     () => new Set()
   )
   const [isBatchTesting, setIsBatchTesting] = useState(false)
+  const [isDetailedTesting, setIsDetailedTesting] = useState(false)
   const [failureDetails, setFailureDetails] =
     useState<FailureDetailsState | null>(null)
   const [pagination, setPagination] = useState({
@@ -252,6 +255,7 @@ export function ChannelTestDialog({
     setRowSelection({})
     setTestingModels(() => new Set())
     setIsBatchTesting(false)
+    setIsDetailedTesting(false)
     setFailureDetails(null)
     setPagination({ pageIndex: 0, pageSize: 10 })
   }, [])
@@ -509,7 +513,7 @@ export function ChannelTestDialog({
   return (
     <>
       <Dialog open={open} onOpenChange={handleClose}>
-        <DialogContent className='max-h-[90vh] overflow-hidden sm:max-w-3xl'>
+        <DialogContent className='max-h-[90vh] overflow-hidden sm:max-w-5xl'>
           <DialogHeader>
             <DialogTitle>{t('Test Channel Connection')}</DialogTitle>
             <DialogDescription>
@@ -518,164 +522,184 @@ export function ChannelTestDialog({
           </DialogHeader>
 
           <div className='max-h-[78vh] space-y-4 overflow-y-auto py-4 pr-1'>
-            <div className='grid gap-4 md:grid-cols-2'>
-              <div className='grid gap-2'>
-                <Label htmlFor='endpoint-type'>{t('Endpoint Type')}</Label>
-                <Select
-                  items={[
-                    ...endpointTypeOptions.map((option) => {
-                      const itemValue = option.value
-                      return { value: itemValue, label: t(option.label) }
-                    }),
-                  ]}
-                  value={endpointType}
-                  onValueChange={(v) => v !== null && setEndpointType(v)}
+            <div className='grid gap-2'>
+              <Label htmlFor='endpoint-type'>{t('Endpoint Type')}</Label>
+              <Select
+                items={[
+                  ...endpointTypeOptions.map((option) => {
+                    const itemValue = option.value
+                    return { value: itemValue, label: t(option.label) }
+                  }),
+                ]}
+                value={endpointType}
+                onValueChange={(v) => v !== null && setEndpointType(v)}
+                disabled={isDetailedTesting}
+              >
+                <SelectTrigger id='endpoint-type' className='w-full'>
+                  <SelectValue placeholder={t('Auto detect (default)')} />
+                </SelectTrigger>
+                <SelectContent
+                  alignItemWithTrigger={false}
+                  className='w-auto max-w-(--available-width) min-w-(--anchor-width)'
                 >
-                  <SelectTrigger id='endpoint-type' className='w-full'>
-                    <SelectValue placeholder={t('Auto detect (default)')} />
-                  </SelectTrigger>
-                  <SelectContent
-                    alignItemWithTrigger={false}
-                    className='w-auto max-w-(--available-width) min-w-(--anchor-width)'
-                  >
-                    <SelectGroup>
-                      {endpointTypeOptions.map((option) => {
-                        const itemValue = option.value
-                        return (
-                          <SelectItem key={itemValue} value={itemValue}>
-                            {t(option.label)}
-                          </SelectItem>
-                        )
-                      })}
-                    </SelectGroup>
-                  </SelectContent>
-                </Select>
-                <p className='text-muted-foreground text-xs'>
-                  {t(
-                    'Override the endpoint used for testing. Leave empty to auto detect.'
-                  )}
-                </p>
-              </div>
-              <div className='grid gap-2'>
-                <Label htmlFor='stream-toggle'>{t('Stream Mode')}</Label>
-                <div className='flex items-center gap-2'>
-                  <Switch
-                    id='stream-toggle'
-                    checked={isStreamTest}
-                    onCheckedChange={setIsStreamTest}
-                    disabled={streamDisabled}
-                  />
-                  <span className='text-sm'>
-                    {isStreamTest ? t('Enabled') : t('Disabled')}
-                  </span>
-                </div>
-                <p className='text-muted-foreground text-xs'>
-                  {t('Enable streaming mode for the test request.')}
-                </p>
-              </div>
+                  <SelectGroup>
+                    {endpointTypeOptions.map((option) => {
+                      const itemValue = option.value
+                      return (
+                        <SelectItem key={itemValue} value={itemValue}>
+                          {t(option.label)}
+                        </SelectItem>
+                      )
+                    })}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+              <p className='text-muted-foreground text-xs'>
+                {t(
+                  'Override the endpoint used for testing. Leave empty to auto detect.'
+                )}
+              </p>
             </div>
 
-            <div className='space-y-3 max-sm:has-[div[role="toolbar"]]:pb-16'>
-              <div className='flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between'>
-                <div>
-                  <p className='text-sm font-medium'>{t('Channel models')}</p>
+            <Tabs defaultValue='simple'>
+              <TabsList>
+                <TabsTrigger value='simple'>{t('Simple Test')}</TabsTrigger>
+                <TabsTrigger value='detailed'>{t('Detailed Test')}</TabsTrigger>
+              </TabsList>
+              <TabsContent value='simple' className='flex flex-col gap-4'>
+                <div className='grid gap-2 pt-4'>
+                  <Label htmlFor='stream-toggle'>{t('Stream Mode')}</Label>
+                  <div className='flex items-center gap-2'>
+                    <Switch
+                      id='stream-toggle'
+                      checked={isStreamTest}
+                      onCheckedChange={setIsStreamTest}
+                      disabled={streamDisabled}
+                    />
+                    <span className='text-sm'>
+                      {isStreamTest ? t('Enabled') : t('Disabled')}
+                    </span>
+                  </div>
                   <p className='text-muted-foreground text-xs'>
-                    {t('Select models to run batch tests.')}
+                    {t('Enable streaming mode for the test request.')}
                   </p>
                 </div>
-                <Input
-                  placeholder={t('Filter models...')}
-                  value={searchTerm}
-                  onChange={(e) => setSearchTerm(e.target.value)}
-                  className='sm:w-64'
-                />
-              </div>
 
-              <div className='space-y-3'>
-                <div
-                  className='overflow-hidden rounded-md border'
-                  role='region'
-                  aria-label={t('Channel models')}
-                >
-                  <div className='max-h-90 overflow-auto **:data-[slot=table-container]:overflow-visible'>
-                    <Table className='w-max min-w-full table-auto'>
-                      <colgroup>
-                        <col className='w-10 min-w-10' />
-                        <col className='w-auto' />
-                        <col className='w-70' />
-                        <col className='w-24 sm:w-28' />
-                      </colgroup>
-                      <TableHeader>
-                        {table.getHeaderGroups().map((headerGroup) => (
-                          <TableRow key={headerGroup.id}>
-                            {headerGroup.headers.map((header) => (
-                              <TableHead
-                                key={header.id}
-                                className={getTestTableColumnClass(
-                                  header.column.id
-                                )}
-                              >
-                                {header.isPlaceholder
-                                  ? null
-                                  : flexRender(
-                                      header.column.columnDef.header,
-                                      header.getContext()
-                                    )}
-                              </TableHead>
-                            ))}
-                          </TableRow>
-                        ))}
-                      </TableHeader>
-                      <TableBody>
-                        {table.getRowModel().rows.length ? (
-                          table.getRowModel().rows.map((row) => (
-                            <TableRow
-                              key={row.id}
-                              data-state={
-                                row.getIsSelected() ? 'selected' : undefined
-                              }
-                            >
-                              {row.getVisibleCells().map((cell) => (
-                                <TableCell
-                                  key={cell.id}
-                                  className={getTestTableColumnClass(
-                                    cell.column.id
-                                  )}
-                                >
-                                  {flexRender(
-                                    cell.column.columnDef.cell,
-                                    cell.getContext()
-                                  )}
-                                </TableCell>
-                              ))}
-                            </TableRow>
-                          ))
-                        ) : (
-                          <TableRow>
-                            <TableCell
-                              colSpan={table.getVisibleLeafColumns().length}
-                              className='text-muted-foreground h-16 text-center text-sm'
-                            >
-                              {models.length
-                                ? 'No models matched your search.'
-                                : 'This channel has no configured models.'}
-                            </TableCell>
-                          </TableRow>
-                        )}
-                      </TableBody>
-                    </Table>
+                <div className='space-y-3 max-sm:has-[div[role="toolbar"]]:pb-16'>
+                  <div className='flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between'>
+                    <div>
+                      <p className='text-sm font-medium'>
+                        {t('Channel models')}
+                      </p>
+                      <p className='text-muted-foreground text-xs'>
+                        {t('Select models to run batch tests.')}
+                      </p>
+                    </div>
+                    <Input
+                      placeholder={t('Filter models...')}
+                      value={searchTerm}
+                      onChange={(e) => setSearchTerm(e.target.value)}
+                      className='sm:w-64'
+                    />
                   </div>
+
+                  <div className='space-y-3'>
+                    <div
+                      className='overflow-hidden rounded-md border'
+                      role='region'
+                      aria-label={t('Channel models')}
+                    >
+                      <div className='max-h-90 overflow-auto **:data-[slot=table-container]:overflow-visible'>
+                        <Table className='w-max min-w-full table-auto'>
+                          <colgroup>
+                            <col className='w-10 min-w-10' />
+                            <col className='w-auto' />
+                            <col className='w-70' />
+                            <col className='w-24 sm:w-28' />
+                          </colgroup>
+                          <TableHeader>
+                            {table.getHeaderGroups().map((headerGroup) => (
+                              <TableRow key={headerGroup.id}>
+                                {headerGroup.headers.map((header) => (
+                                  <TableHead
+                                    key={header.id}
+                                    className={getTestTableColumnClass(
+                                      header.column.id
+                                    )}
+                                  >
+                                    {header.isPlaceholder
+                                      ? null
+                                      : flexRender(
+                                          header.column.columnDef.header,
+                                          header.getContext()
+                                        )}
+                                  </TableHead>
+                                ))}
+                              </TableRow>
+                            ))}
+                          </TableHeader>
+                          <TableBody>
+                            {table.getRowModel().rows.length ? (
+                              table.getRowModel().rows.map((row) => (
+                                <TableRow
+                                  key={row.id}
+                                  data-state={
+                                    row.getIsSelected() ? 'selected' : undefined
+                                  }
+                                >
+                                  {row.getVisibleCells().map((cell) => (
+                                    <TableCell
+                                      key={cell.id}
+                                      className={getTestTableColumnClass(
+                                        cell.column.id
+                                      )}
+                                    >
+                                      {flexRender(
+                                        cell.column.columnDef.cell,
+                                        cell.getContext()
+                                      )}
+                                    </TableCell>
+                                  ))}
+                                </TableRow>
+                              ))
+                            ) : (
+                              <TableRow>
+                                <TableCell
+                                  colSpan={table.getVisibleLeafColumns().length}
+                                  className='text-muted-foreground h-16 text-center text-sm'
+                                >
+                                  {models.length
+                                    ? 'No models matched your search.'
+                                    : 'This channel has no configured models.'}
+                                </TableCell>
+                              </TableRow>
+                            )}
+                          </TableBody>
+                        </Table>
+                      </div>
+                    </div>
+
+                    <DataTablePagination table={table} />
+                  </div>
+
+                  <TestModelsBulkActions
+                    table={table}
+                    disabled={isAnyTesting}
+                    onTestSelected={handleBatchTest}
+                  />
                 </div>
-
-                <DataTablePagination table={table} />
-              </div>
-
-              <TestModelsBulkActions
-                table={table}
-                disabled={isAnyTesting}
-                onTestSelected={handleBatchTest}
-              />
-            </div>
+              </TabsContent>
+              <TabsContent value='detailed'>
+                <ChannelDetailedTestPanel
+                  key={`${currentRow.id}-${open}-${endpointType}`}
+                  channelId={currentRow.id}
+                  models={models}
+                  defaultTestModel={defaultTestModel}
+                  endpointType={endpointType}
+                  onRunningChange={setIsDetailedTesting}
+                />
+              </TabsContent>
+            </Tabs>
           </div>
 
           <DialogFooter>

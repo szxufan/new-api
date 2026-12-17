@@ -857,7 +857,7 @@ func processChannelError(c *gin.Context, channelError types.ChannelError, err *t
 
 // recordFinalErrorLog 在重试循环全部结束后，统一记录一条合并的错误日志。
 // 该日志包含重试次数和重试耗时，替代之前每次渠道失败都记录一条错误日志的行为。
-func recordFinalErrorLog(c *gin.Context, _ *relaycommon.RelayInfo, err *types.NewAPIError) {
+func recordFinalErrorLog(c *gin.Context, relayInfo *relaycommon.RelayInfo, err *types.NewAPIError) {
 	if !constant.ErrorLogEnabled || !types.IsRecordErrorLog(err) {
 		return
 	}
@@ -902,6 +902,12 @@ func recordFinalErrorLog(c *gin.Context, _ *relaycommon.RelayInfo, err *types.Ne
 		adminInfo["fallback_to_channel_id"] = common.GetContextKeyInt(c, constant.ContextKeyFallbackToChannelId)
 	}
 	other["admin_info"] = adminInfo
+	// 记录本次实际请求的上游模型（渠道配置了模型映射时），与消费日志保持一致。
+	// 渠道 setup 失败（如无可用密钥）时 relayInfo 仍停留在上一次尝试的渠道，
+	// 与日志记录的渠道不符，此时不写入以免展示错误的映射关系。
+	if relayInfo != nil && relayInfo.ChannelMeta != nil && relayInfo.ChannelId == channelId {
+		service.AppendModelMappingInfo(relayInfo, other)
+	}
 
 	startTime := common.GetContextKeyTime(c, constant.ContextKeyRequestStartTime)
 	if startTime.IsZero() {

@@ -2,6 +2,7 @@ package coze
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -213,12 +214,23 @@ func handleCozeEvent(c *gin.Context, event string, data string, responseText *st
 	}
 }
 
+// cozePollingContext 返回非流式轮询使用的上下文。
+// 仅渠道测试跟随请求上下文（支持测试超时与主动取消）；正式流量保持脱离请求上下文，
+// 与 channel.DoApiRequest 的处理一致：客户端断连不应让轮询被判为渠道错误而触发重试，
+// 否则每次重试都会先新建一个上游会话，再在轮询处失败。
+func cozePollingContext(c *gin.Context, info *relaycommon.RelayInfo) context.Context {
+	if info != nil && info.IsChannelTest && c != nil && c.Request != nil {
+		return c.Request.Context()
+	}
+	return context.Background()
+}
+
 func checkIfChatComplete(a *Adaptor, c *gin.Context, info *relaycommon.RelayInfo) (error, bool) {
 	requestURL := fmt.Sprintf("%s/v3/chat/retrieve", info.ChannelBaseUrl)
 
 	requestURL = requestURL + "?conversation_id=" + c.GetString("coze_conversation_id") + "&chat_id=" + c.GetString("coze_chat_id")
 	// 将 conversationId和chatId作为参数发送get请求
-	req, err := http.NewRequest("GET", requestURL, nil)
+	req, err := http.NewRequestWithContext(cozePollingContext(c, info), "GET", requestURL, nil)
 	if err != nil {
 		return err, false
 	}
@@ -263,7 +275,7 @@ func getChatDetail(a *Adaptor, c *gin.Context, info *relaycommon.RelayInfo) (*ht
 	requestURL := fmt.Sprintf("%s/v3/chat/message/list", info.ChannelBaseUrl)
 
 	requestURL = requestURL + "?conversation_id=" + c.GetString("coze_conversation_id") + "&chat_id=" + c.GetString("coze_chat_id")
-	req, err := http.NewRequest("GET", requestURL, nil)
+	req, err := http.NewRequestWithContext(cozePollingContext(c, info), "GET", requestURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("new request failed: %w", err)
 	}

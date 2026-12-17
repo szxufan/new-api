@@ -112,6 +112,51 @@ func TestGenerateTextOtherInfoIncludesReasoningFillStats(t *testing.T) {
 	assert.False(t, exists, "reasoning_fill should be omitted when no fill happened")
 }
 
+func TestGenerateTextOtherInfoIncludesModelMapping(t *testing.T) {
+	t.Parallel()
+
+	ctx := newTestGinContext("")
+	relayInfo := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{
+		UpstreamModelName: "claude-sonnet-4-5-20250929",
+		IsModelMapped:     true,
+	}}
+
+	other := GenerateTextOtherInfo(ctx, relayInfo, 1.0, 1.0, 1.0, 0, 1.0, 0.0, 1.0)
+	assert.Equal(t, true, other["is_model_mapped"])
+	assert.Equal(t, "claude-sonnet-4-5-20250929", other["upstream_model_name"])
+}
+
+func TestAppendModelMappingInfo(t *testing.T) {
+	t.Parallel()
+
+	// 渠道配置了模型映射 → 写入两个字段
+	other := map[string]interface{}{}
+	AppendModelMappingInfo(&relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{
+		UpstreamModelName: "gpt-4o-2024-11-20",
+		IsModelMapped:     true,
+	}}, other)
+	assert.Equal(t, true, other["is_model_mapped"])
+	assert.Equal(t, "gpt-4o-2024-11-20", other["upstream_model_name"])
+
+	// 未映射 → 不写入
+	other2 := map[string]interface{}{}
+	AppendModelMappingInfo(&relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{
+		UpstreamModelName: "gpt-4o",
+		IsModelMapped:     false,
+	}}, other2)
+	assert.NotContains(t, other2, "is_model_mapped")
+	assert.NotContains(t, other2, "upstream_model_name")
+
+	// nil relayInfo / nil other / 未初始化 ChannelMeta 不 panic 也不写入
+	assert.NotPanics(t, func() {
+		AppendModelMappingInfo(nil, map[string]interface{}{})
+		AppendModelMappingInfo(&relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{IsModelMapped: true}}, nil)
+		other3 := map[string]interface{}{}
+		AppendModelMappingInfo(&relaycommon.RelayInfo{}, other3)
+		assert.Empty(t, other3)
+	})
+}
+
 func TestAppendRequestConversionChainFriendlyNames(t *testing.T) {
 	t.Parallel()
 

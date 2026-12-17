@@ -222,6 +222,53 @@ export interface ChannelTestResponse {
   }
 }
 
+export type ChannelDetailedTestStatus =
+  'passed' | 'partial' | 'failed' | 'skipped'
+
+export interface ChannelDetailedPerformanceResult {
+  status: ChannelDetailedTestStatus
+  error?: string
+  error_code?: string
+  first_event_ms: number | null
+  first_token_ms: number | null
+  generation_ms: number | null
+  total_duration_ms: number
+  prompt_tokens: number
+  completion_tokens: number
+  prefill_tokens_per_second: number | null
+  decode_tokens_per_second: number | null
+  usage_source: 'adapter' | 'estimated' | 'unavailable' | string
+  stream_end_reason?: string
+}
+
+export interface ChannelDetailedToolCallResult {
+  status: ChannelDetailedTestStatus
+  error?: string
+  error_code?: string
+  duration_ms: number
+  expected_function: string
+  function_name?: string
+  arguments?: string
+  arguments_valid: boolean
+  location?: string
+}
+
+export interface ChannelDetailedTestResult {
+  model: string
+  upstream_model?: string
+  endpoint_type?: string
+  status: ChannelDetailedTestStatus
+  total_duration_ms: number
+  performance: ChannelDetailedPerformanceResult
+  tool_call: ChannelDetailedToolCallResult
+}
+
+export interface ChannelDetailedTestResponse {
+  success: boolean
+  message?: string
+  data?: ChannelDetailedTestResult
+}
+
 export interface ChannelBalanceResponse {
   success: boolean
   message?: string

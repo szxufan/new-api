@@ -40,11 +40,31 @@ func getAwsErrorStatusCode(err error) int {
 	return http.StatusInternalServerError
 }
 
-func newAwsInvokeContext() (context.Context, context.CancelFunc) {
-	if common.RelayTimeout <= 0 {
-		return context.Background(), func() {}
+// newAwsInvokeContext 构造 Bedrock 调用上下文。
+// 仅渠道测试跟随请求上下文（支持测试超时与主动取消）；正式流量保持脱离请求上下文，
+// 与 channel.DoApiRequest 的处理一致：客户端断连不应把 Bedrock 调用判为渠道错误而触发重试。
+func newAwsInvokeContext(c *gin.Context, info *relaycommon.RelayInfo) (context.Context, context.CancelFunc) {
+	baseContext := context.Background()
+	if info != nil && info.IsChannelTest && c != nil && c.Request != nil {
+		baseContext = c.Request.Context()
 	}
-	return context.WithTimeout(context.Background(), time.Duration(common.RelayTimeout)*time.Second)
+	if common.RelayTimeout <= 0 {
+		return context.WithCancel(baseContext)
+	}
+	return context.WithTimeout(baseContext, time.Duration(common.RelayTimeout)*time.Second)
+}
+
+// finalizeAwsChannelTestStream 在渠道测试中记录 AWS 事件流的结束状态。
+// stream.Err 返回事件流因错误而关闭的原因（如测试超时、上游中断），此时不能视为正常结束。
+func finalizeAwsChannelTestStream(info *relaycommon.RelayInfo, streamErr error) {
+	if info == nil || info.StreamStatus == nil {
+		return
+	}
+	if streamErr != nil {
+		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonScannerErr, streamErr)
+		return
+	}
+	info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonDone, nil)
 }
 
 func newAwsClient(c *gin.Context, info *relaycommon.RelayInfo) (*bedrockruntime.Client, error) {
@@ -223,7 +243,7 @@ func getAwsModelID(requestModel string) string {
 
 func awsHandler(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor) (*types.NewAPIError, *dto.Usage) {
 
-	ctx, cancel := newAwsInvokeContext()
+	ctx, cancel := newAwsInvokeContext(c, info)
 	defer cancel()
 
 	awsResp, err := a.AwsClient.InvokeModel(ctx, a.AwsReq.(*bedrockruntime.InvokeModelInput))
@@ -253,7 +273,7 @@ func awsHandler(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor) (*types
 }
 
 func awsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor) (*types.NewAPIError, *dto.Usage) {
-	ctx, cancel := newAwsInvokeContext()
+	ctx, cancel := newAwsInvokeContext(c, info)
 	defer cancel()
 
 	awsResp, err := a.AwsClient.InvokeModelWithResponseStream(ctx, a.AwsReq.(*bedrockruntime.InvokeModelWithResponseStreamInput))
@@ -263,6 +283,12 @@ func awsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor) (
 	}
 	stream := awsResp.GetStream()
 	defer stream.Close()
+
+	// AWS 事件流不经过 StreamScannerHandler，流状态不会被初始化；渠道详细测试依赖它判断流是否正常结束。
+	// 仅渠道测试补上，正式流量的日志口径保持不变
+	if info.IsChannelTest && info.StreamStatus == nil {
+		info.StreamStatus = relaycommon.NewStreamStatus()
+	}
 
 	claudeInfo := &claude.ClaudeResponseInfo{
 		ResponseId:   helper.GetResponseID(c),
@@ -289,6 +315,7 @@ func awsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor) (
 		}
 	}
 
+	finalizeAwsChannelTestStream(info, stream.Err())
 	claude.HandleStreamFinalResponse(c, info, claudeInfo)
 	return nil, claudeInfo.Usage
 }
@@ -296,7 +323,7 @@ func awsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor) (
 // Nova模型处理函数
 func handleNovaRequest(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor) (*types.NewAPIError, *dto.Usage) {
 
-	ctx, cancel := newAwsInvokeContext()
+	ctx, cancel := newAwsInvokeContext(c, info)
 	defer cancel()
 
 	awsResp, err := a.AwsClient.InvokeModel(ctx, a.AwsReq.(*bedrockruntime.InvokeModelInput))

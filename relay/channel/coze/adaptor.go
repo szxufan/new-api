@@ -69,6 +69,9 @@ func (a *Adaptor) ConvertSystemOneRequest(c *gin.Context, info *common.RelayInfo
 	return request, nil
 }
 
+// cozePollingInterval 非流式对话的轮询间隔；声明为变量便于测试缩短等待
+var cozePollingInterval = time.Second
+
 // DoRequest implements channel.Adaptor.
 func (a *Adaptor) DoRequest(c *gin.Context, info *common.RelayInfo, requestBody io.Reader) (any, error) {
 	if info.IsStream {
@@ -93,6 +96,7 @@ func (a *Adaptor) DoRequest(c *gin.Context, info *common.RelayInfo, requestBody 
 	c.Set("coze_conversation_id", cozeResponse.Data.ConversationId)
 	c.Set("coze_chat_id", cozeResponse.Data.Id)
 	// 轮询检查消息是否完成
+	pollingContext := cozePollingContext(c, info)
 	for {
 		err, isComplete := checkIfChatComplete(a, c, info)
 		if err != nil {
@@ -102,7 +106,11 @@ func (a *Adaptor) DoRequest(c *gin.Context, info *common.RelayInfo, requestBody 
 				break
 			}
 		}
-		time.Sleep(time.Second * 1)
+		select {
+		case <-pollingContext.Done():
+			return nil, pollingContext.Err()
+		case <-time.After(cozePollingInterval):
+		}
 	}
 	// 发送获取消息请求
 	return getChatDetail(a, c, info)

@@ -25,6 +25,7 @@ import type {
   BatchSetTagParams,
   Channel,
   ChannelBalanceResponse,
+  ChannelDetailedTestResponse,
   ChannelTestResponse,
   CopyChannelParams,
   CopyChannelResponse,
@@ -42,6 +43,7 @@ import type {
 // Extended API config types
 interface ExtendedApiConfig extends AxiosRequestConfig {
   skipBusinessError?: boolean
+  skipErrorHandler?: boolean
   disableDuplicate?: boolean
 }
 
@@ -204,6 +206,22 @@ export async function testChannel(
   params?: { model?: string; endpoint_type?: string; stream?: boolean }
 ): Promise<ChannelTestResponse> {
   const res = await api.get(`/api/channel/test/${id}`, { params })
+  return res.data
+}
+
+/**
+ * Run detailed performance and tool-calling tests for one channel model.
+ */
+export async function testChannelDetailed(
+  id: number,
+  data: { model?: string; endpoint_type?: string },
+  signal?: AbortSignal
+): Promise<ChannelDetailedTestResponse> {
+  const config: ExtendedApiConfig = {
+    signal,
+    skipErrorHandler: true,
+  }
+  const res = await api.post(`/api/channel/test/${id}/detailed`, data, config)
   return res.data
 }
 

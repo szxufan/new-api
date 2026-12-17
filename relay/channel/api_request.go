@@ -351,7 +351,12 @@ func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 	}
 	logger.LogDebug(c, "fullRequestURL: %s", fullRequestURL)
 	recordUpstreamRequestPath(c, fullRequestURL)
-	req, err := http.NewRequest(c.Request.Method, fullRequestURL, requestBody)
+	var req *http.Request
+	if info.IsChannelTest && c.Request != nil {
+		req, err = http.NewRequestWithContext(c.Request.Context(), c.Request.Method, fullRequestURL, requestBody)
+	} else {
+		req, err = http.NewRequest(c.Request.Method, fullRequestURL, requestBody)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("new request failed: %w", err)
 	}

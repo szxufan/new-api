@@ -47,10 +47,7 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 	if relayInfo.ReasoningEffort != "" {
 		other["reasoning_effort"] = relayInfo.ReasoningEffort
 	}
-	if relayInfo.IsModelMapped {
-		other["is_model_mapped"] = true
-		other["upstream_model_name"] = relayInfo.UpstreamModelName
-	}
+	AppendModelMappingInfo(relayInfo, other)
 
 	isSystemPromptOverwritten := common.GetContextKeyBool(ctx, constant.ContextKeySystemPromptOverride)
 	if isSystemPromptOverwritten {
@@ -94,6 +91,18 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 		other["retry_duration_ms"] = common.GetContextKeyInt64(ctx, constant.ContextKeyRetryDurationMs)
 	}
 	return other
+}
+
+// AppendModelMappingInfo 写入模型映射信息（is_model_mapped / upstream_model_name），
+// 供日志展示实际请求的上游模型名。消费日志与错误日志共用，保证两条路径记录的字段一致。
+func AppendModelMappingInfo(relayInfo *relaycommon.RelayInfo, other map[string]interface{}) {
+	if relayInfo == nil || other == nil || relayInfo.ChannelMeta == nil {
+		return
+	}
+	if relayInfo.IsModelMapped {
+		other["is_model_mapped"] = true
+		other["upstream_model_name"] = relayInfo.UpstreamModelName
+	}
 }
 
 // AppendUserAgentAdminInfo 将客户端 User-Agent 写入 admin_info，供日志记录使用。

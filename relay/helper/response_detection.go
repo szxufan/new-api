@@ -125,9 +125,15 @@ func StreamDetectionWrapper(
 
 // extractStreamText 从 SSE data JSON 中提取文本内容，按 RelayFormat 分发
 func extractStreamText(data string, info *common.RelayInfo) string {
-	switch info.GetFinalRequestRelayFormat() {
-	case types.RelayFormatOpenAI, types.RelayFormatOpenAIResponses:
+	return extractStreamTextByFormat(data, info.GetFinalRequestRelayFormat())
+}
+
+func extractStreamTextByFormat(data string, relayFormat types.RelayFormat) string {
+	switch relayFormat {
+	case types.RelayFormatOpenAI:
 		return extractOpenAIStreamText(data)
+	case types.RelayFormatOpenAIResponses:
+		return extractOpenAIResponsesStreamText(data)
 	case types.RelayFormatClaude:
 		return extractClaudeStreamText(data)
 	case types.RelayFormatGemini:
@@ -139,9 +145,15 @@ func extractStreamText(data string, info *common.RelayInfo) string {
 
 // extractStreamHasToolCalls 从 SSE data JSON 中检测是否包含工具调用，按 RelayFormat 分发
 func extractStreamHasToolCalls(data string, info *common.RelayInfo) bool {
-	switch info.GetFinalRequestRelayFormat() {
-	case types.RelayFormatOpenAI, types.RelayFormatOpenAIResponses:
+	return extractStreamHasToolCallsByFormat(data, info.GetFinalRequestRelayFormat())
+}
+
+func extractStreamHasToolCallsByFormat(data string, relayFormat types.RelayFormat) bool {
+	switch relayFormat {
+	case types.RelayFormatOpenAI:
 		return extractOpenAIStreamHasToolCalls(data)
+	case types.RelayFormatOpenAIResponses:
+		return extractOpenAIResponsesStreamHasToolCalls(data)
 	case types.RelayFormatClaude:
 		return extractClaudeStreamHasToolCalls(data)
 	case types.RelayFormatGemini:
@@ -149,6 +161,13 @@ func extractStreamHasToolCalls(data string, info *common.RelayInfo) bool {
 	default:
 		return extractOpenAIStreamHasToolCalls(data)
 	}
+}
+
+// HasMeaningfulStreamContent 判断事件是否包含真实文本、推理内容或工具调用，
+// 排除空 role、纯 usage、ping 等只表示协议进度的事件。
+func HasMeaningfulStreamContent(data string, relayFormat types.RelayFormat) bool {
+	return extractStreamTextByFormat(data, relayFormat) != "" ||
+		extractStreamHasToolCallsByFormat(data, relayFormat)
 }
 
 func extractOpenAIStreamText(data string) string {
@@ -160,6 +179,10 @@ func extractOpenAIStreamText(data string) string {
 	if result.Exists() && result.Type == gjson.String {
 		return result.String()
 	}
+	result = gjson.Get(data, "choices.0.delta.reasoning")
+	if result.Exists() && result.Type == gjson.String {
+		return result.String()
+	}
 	return ""
 }
 
@@ -167,6 +190,30 @@ func extractOpenAIStreamText(data string) string {
 func extractOpenAIStreamHasToolCalls(data string) bool {
 	toolCalls := gjson.Get(data, "choices.0.delta.tool_calls")
 	return toolCalls.Exists() && toolCalls.IsArray() && len(toolCalls.Array()) > 0
+}
+
+func extractOpenAIResponsesStreamText(data string) string {
+	eventType := gjson.Get(data, "type").String()
+	switch eventType {
+	case "response.output_text.delta",
+		"response.reasoning_text.delta",
+		"response.reasoning_summary_text.delta",
+		"response.refusal.delta":
+		return gjson.Get(data, "delta").String()
+	default:
+		return ""
+	}
+}
+
+func extractOpenAIResponsesStreamHasToolCalls(data string) bool {
+	eventType := gjson.Get(data, "type").String()
+	if eventType == "response.function_call_arguments.delta" {
+		return true
+	}
+	if eventType == "response.output_item.added" || eventType == "response.output_item.done" {
+		return gjson.Get(data, "item.type").String() == "function_call"
+	}
+	return false
 }
 
 func extractClaudeStreamText(data string) string {

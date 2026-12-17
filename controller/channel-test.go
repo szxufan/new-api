@@ -2,6 +2,7 @@ package controller
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -40,12 +41,32 @@ import (
 )
 
 type testResult struct {
-	context     *gin.Context
-	localErr    error
-	newAPIError *types.NewAPIError
+	context         *gin.Context
+	localErr        error
+	newAPIError     *types.NewAPIError
+	info            *relaycommon.RelayInfo
+	usage           *dto.Usage
+	usageSource     string
+	responseBody    []byte
+	responseEndedAt time.Time
 	// fingerprint 为 embedding 测试结果指纹（MD5 hex），用于人工对比不同 embedding 模型/渠道是否兼容；
 	// 仅当 info.RelayMode == RelayModeEmbeddings 且指纹计算成功时填充，其它情况为空。
 	fingerprint string
+}
+
+type channelTestRequestBuilder func(model string, endpointType string, channel *model.Channel, isStream bool) dto.Request
+
+type channelTestResponseObserver interface {
+	SetRelayFormat(relayFormat types.RelayFormat)
+	WrapResponseWriter(writer http.ResponseWriter) http.ResponseWriter
+}
+
+type channelTestOptions struct {
+	requestContext     context.Context
+	buildRequest       channelTestRequestBuilder
+	observer           channelTestResponseObserver
+	logContent         string
+	retainResponseBody bool
 }
 
 func normalizeChannelTestEndpoint(channel *model.Channel, modelName, endpointType string) string {
@@ -102,7 +123,44 @@ func resolveChannelTestUserID(c *gin.Context) (int, error) {
 }
 
 func testChannel(channel *model.Channel, testUserID int, testModel string, endpointType string, isStream bool) testResult {
+	return runChannelTest(channel, testUserID, testModel, endpointType, isStream, channelTestOptions{})
+}
+
+func resolveChannelTestModel(channel *model.Channel, testModel string) string {
+	testModel = strings.TrimSpace(testModel)
+	if testModel != "" {
+		return testModel
+	}
+	if channel.TestModel != nil && *channel.TestModel != "" {
+		return strings.TrimSpace(*channel.TestModel)
+	}
+	models := channel.GetModels()
+	if len(models) > 0 {
+		testModel = strings.TrimSpace(models[0])
+	}
+	if testModel == "" {
+		return "gpt-4o-mini"
+	}
+	return testModel
+}
+
+func runChannelTest(channel *model.Channel, testUserID int, testModel string, endpointType string, isStream bool, options channelTestOptions) (result testResult) {
 	tik := time.Now()
+	var info *relaycommon.RelayInfo
+	var usage *dto.Usage
+	var usageSource = "unavailable"
+	var respBody []byte
+	defer func() {
+		result.info = info
+		result.usage = usage
+		result.usageSource = usageSource
+		if options.retainResponseBody {
+			result.responseBody = respBody
+		}
+		if result.responseEndedAt.IsZero() {
+			result.responseEndedAt = time.Now()
+		}
+	}()
 	var unsupportedTestChannelTypes = []int{
 		constant.ChannelTypeMidjourney,
 		constant.ChannelTypeMidjourneyPlus,
@@ -119,22 +177,13 @@ func testChannel(channel *model.Channel, testUserID int, testModel string, endpo
 		}
 	}
 	w := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(w)
-
-	testModel = strings.TrimSpace(testModel)
-	if testModel == "" {
-		if channel.TestModel != nil && *channel.TestModel != "" {
-			testModel = strings.TrimSpace(*channel.TestModel)
-		} else {
-			models := channel.GetModels()
-			if len(models) > 0 {
-				testModel = strings.TrimSpace(models[0])
-			}
-			if testModel == "" {
-				testModel = "gpt-4o-mini"
-			}
-		}
+	var responseWriter http.ResponseWriter = w
+	if options.observer != nil {
+		responseWriter = options.observer.WrapResponseWriter(w)
 	}
+	c, _ := gin.CreateTestContext(responseWriter)
+
+	testModel = resolveChannelTestModel(channel, testModel)
 
 	endpointType = normalizeChannelTestEndpoint(channel, testModel, endpointType)
 
@@ -185,6 +234,9 @@ func testChannel(channel *model.Channel, testUserID int, testModel string, endpo
 		URL:    &url.URL{Path: requestPath}, // 使用动态路径
 		Body:   nil,
 		Header: make(http.Header),
+	}
+	if options.requestContext != nil {
+		c.Request = c.Request.WithContext(options.requestContext)
 	}
 
 	cache, err := model.GetUserCache(testUserID)
@@ -272,11 +324,18 @@ func testChannel(channel *model.Channel, testUserID int, testModel string, endpo
 	}
 
 	// Realtime 端点走独立的 WebSocket 测试分支（纯文本往返），不复用 HTTP 请求/响应流水线
+	if options.observer != nil {
+		options.observer.SetRelayFormat(relayFormat)
+	}
 	if relayFormat == types.RelayFormatOpenAIRealtime {
 		return testRealtimeChannel(c, channel, testModel)
 	}
 
-	request := buildTestRequest(testModel, endpointType, channel, isStream)
+	requestBuilder := options.buildRequest
+	if requestBuilder == nil {
+		requestBuilder = buildTestRequest
+	}
+	request := requestBuilder(testModel, endpointType, channel, isStream)
 	// 渠道测试防缓存：开启后在文本类提示词追加当前时间，绕过上游缓存
 	request = applyAntiCache(request, channel.GetSetting().AntiCacheTest)
 
@@ -295,7 +354,7 @@ func testChannel(channel *model.Channel, testUserID int, testModel string, endpo
 		c.Request.Body = io.NopCloser(bytes.NewReader(body))
 	}
 
-	info, err := relaycommon.GenRelayInfo(c, relayFormat, request, nil)
+	info, err = relaycommon.GenRelayInfo(c, relayFormat, request, nil)
 
 	if err != nil {
 		return testResult{
@@ -575,6 +634,7 @@ func testChannel(channel *model.Channel, testUserID int, testModel string, endpo
 	} else {
 		usageA, respErr = adaptor.DoResponse(c, httpResp, info)
 	}
+	result.responseEndedAt = time.Now()
 	if respErr != nil {
 		return testResult{
 			context:     c,
@@ -590,8 +650,17 @@ func testChannel(channel *model.Channel, testUserID int, testModel string, endpo
 			newAPIError: types.NewOpenAIError(usageErr, types.ErrorCodeBadResponseBody, http.StatusInternalServerError),
 		}
 	}
-	result := w.Result()
-	respBody, err := readTestResponseBody(result.Body, isStream)
+	usageSource = "adapter"
+	switch usageA.(type) {
+	case *dto.Usage, dto.Usage:
+	default:
+		usageSource = "estimated"
+	}
+	if common.GetContextKeyBool(c, constant.ContextKeyLocalCountTokens) {
+		usageSource = "estimated"
+	}
+	recorderResult := w.Result()
+	respBody, err = readTestResponseBody(recorderResult.Body, isStream)
 	if err != nil {
 		return testResult{
 			context:     c,
@@ -630,6 +699,10 @@ func testChannel(channel *model.Channel, testUserID int, testModel string, endpo
 	if usage.UsageSemantic == "anthropic" || info.GetFinalRequestRelayFormat() == types.RelayFormatClaude {
 		promptTokensWithCache += usage.PromptTokensDetails.CachedTokens
 	}
+	logContent := options.logContent
+	if logContent == "" {
+		logContent = "模型测试"
+	}
 	model.RecordConsumeLog(c, testUserID, model.RecordConsumeLogParams{
 		ChannelId:             channel.Id,
 		PromptTokens:          usage.PromptTokens,
@@ -637,7 +710,7 @@ func testChannel(channel *model.Channel, testUserID int, testModel string, endpo
 		ModelName:             info.OriginModelName,
 		TokenName:             "模型测试",
 		Quota:                 quota,
-		Content:               "模型测试",
+		Content:               logContent,
 		UseTimeSeconds:        int(consumedTime),
 		IsStream:              info.IsStream,
 		Group:                 info.UsingGroup,
