@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -49,17 +50,73 @@ const (
 	detailedToolCallReasoningOutputTokens    = 4096
 	// Gemini 的思考 token 计入 max_tokens，沿用渠道测试的既有上限
 	detailedGeminiOutputTokens = 3000
+
+	detailedTestNotSelectedMessage = "detailed test item was not selected"
+	detailedTestCanceledMessage    = "detailed test was canceled"
+
+	// 模型回答在结果中保留的最大字符数
+	detailedTestResponseTextLimit = 500
+)
+
+// 详细测试的子项名称，同时也是 API 的 tests 取值
+const (
+	detailedTestItemPerformance = "performance"
+	detailedTestItemToolCall    = "tool_call"
+	detailedTestItemImage       = "image"
+	detailedTestItemPDF         = "pdf"
+	detailedTestItemAudio       = "audio"
+	detailedTestItemVideo       = "video"
+)
+
+// detailedTestItems 全部子项及其执行顺序
+var detailedTestItems = []string{
+	detailedTestItemPerformance,
+	detailedTestItemToolCall,
+	detailedTestItemImage,
+	detailedTestItemPDF,
+	detailedTestItemAudio,
+	detailedTestItemVideo,
+}
+
+// detailedTestDefaultItems 未指定 tests 时执行的子项。
+// PDF / 音频 / 视频只有少数模型支持，默认不勾选，避免总体状态恒为“部分通过”。
+var detailedTestDefaultItems = []string{
+	detailedTestItemPerformance,
+	detailedTestItemToolCall,
+	detailedTestItemImage,
+}
+
+// detailedTestModalityItems 多模态子项（按执行顺序）
+var detailedTestModalityItems = []string{
+	detailedTestItemImage,
+	detailedTestItemPDF,
+	detailedTestItemAudio,
+	detailedTestItemVideo,
+}
+
+// failure_reason：子项未通过或被跳过的归类，供前端给出针对性说明
+const (
+	detailedReasonNotSelected         = "not_selected"
+	detailedReasonUnsupportedEndpoint = "unsupported_endpoint"
+	detailedReasonCanceled            = "canceled"
+	detailedReasonUpstreamError       = "upstream_error"
+	detailedReasonAnswerMismatch      = "answer_mismatch"
+	detailedReasonEmptyResponse       = "empty_response"
+	detailedReasonTruncated           = "truncated"
 )
 
 type channelDetailedTestRequest struct {
 	Model        string `json:"model"`
 	EndpointType string `json:"endpoint_type"`
+	// Tests 选中的子项；省略时执行 detailedTestDefaultItems
+	Tests []string `json:"tests"`
 }
 
 type detailedPerformanceResult struct {
 	Status                 string   `json:"status"`
 	Error                  string   `json:"error,omitempty"`
 	ErrorCode              string   `json:"error_code,omitempty"`
+	FailureReason          string   `json:"failure_reason,omitempty"`
 	FirstEventMs           *int64   `json:"first_event_ms"`
 	FirstTokenMs           *int64   `json:"first_token_ms"`
 	GenerationMs           *int64   `json:"generation_ms"`
@@ -76,12 +133,53 @@ type detailedToolCallResult struct {
 	Status           string `json:"status"`
 	Error            string `json:"error,omitempty"`
 	ErrorCode        string `json:"error_code,omitempty"`
+	FailureReason    string `json:"failure_reason,omitempty"`
 	DurationMs       int64  `json:"duration_ms"`
 	ExpectedFunction string `json:"expected_function"`
 	FunctionName     string `json:"function_name,omitempty"`
 	Arguments        string `json:"arguments,omitempty"`
 	ArgumentsValid   bool   `json:"arguments_valid"`
 	Location         string `json:"location,omitempty"`
+}
+
+// detailedModalityResult 多模态子项的结果：一次非流式请求，校验模型是否真正读取了媒体内容
+type detailedModalityResult struct {
+	Status        string `json:"status"`
+	Error         string `json:"error,omitempty"`
+	ErrorCode     string `json:"error_code,omitempty"`
+	FailureReason string `json:"failure_reason,omitempty"`
+	DurationMs    int64  `json:"duration_ms"`
+	Question      string `json:"question,omitempty"`
+	Expected      string `json:"expected,omitempty"`
+	ResponseText  string `json:"response_text,omitempty"`
+	// ImageURL 仅图片子项：发给模型的测试图片（data URL），供前端预览
+	ImageURL string `json:"image_url,omitempty"`
+}
+
+type detailedMultimodalResult struct {
+	Image detailedModalityResult `json:"image"`
+	PDF   detailedModalityResult `json:"pdf"`
+	Audio detailedModalityResult `json:"audio"`
+	Video detailedModalityResult `json:"video"`
+}
+
+// item 按子项名称返回对应结果；名称非法时返回 nil
+func (m *detailedMultimodalResult) item(item string) *detailedModalityResult {
+	switch item {
+	case detailedTestItemImage:
+		return &m.Image
+	case detailedTestItemPDF:
+		return &m.PDF
+	case detailedTestItemAudio:
+		return &m.Audio
+	case detailedTestItemVideo:
+		return &m.Video
+	}
+	return nil
+}
+
+func (m *detailedMultimodalResult) statuses() []string {
+	return []string{m.Image.Status, m.PDF.Status, m.Audio.Status, m.Video.Status}
 }
 
 type channelDetailedTestResult struct {
@@ -92,6 +190,26 @@ type channelDetailedTestResult struct {
 	TotalDurationMs int64                     `json:"total_duration_ms"`
 	Performance     detailedPerformanceResult `json:"performance"`
 	ToolCall        detailedToolCallResult    `json:"tool_call"`
+	Multimodal      detailedMultimodalResult  `json:"multimodal"`
+}
+
+// markSkipped 把子项标记为跳过并记录原因
+func (r *detailedPerformanceResult) markSkipped(reason, message string) {
+	r.Status = detailedTestStatusSkipped
+	r.FailureReason = reason
+	r.Error = message
+}
+
+func (r *detailedToolCallResult) markSkipped(reason, message string) {
+	r.Status = detailedTestStatusSkipped
+	r.FailureReason = reason
+	r.Error = message
+}
+
+func (r *detailedModalityResult) markSkipped(reason, message string) {
+	r.Status = detailedTestStatusSkipped
+	r.FailureReason = reason
+	r.Error = message
 }
 
 type detailedStreamObserver struct {
@@ -169,7 +287,9 @@ func (w *detailedObservedResponseWriter) Flush() {
 	}
 }
 
-// TestChannelDetailed 执行独立的流式性能测试和非流式工具调用测试。
+// TestChannelDetailed 按请求的 tests 顺序执行各子项：流式性能、非流式工具调用、
+// 图片 / PDF / 音频 / 视频输入。各子项相互独立，某一项失败不会阻止后续子项；
+// 客户端取消后，剩余子项标记为已取消而不再发起上游请求。
 func TestChannelDetailed(c *gin.Context) {
 	channelId, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
@@ -183,6 +303,11 @@ func TestChannelDetailed(c *gin.Context) {
 			common.ApiError(c, err)
 			return
 		}
+	}
+	selected, err := normalizeDetailedTestItems(request.Tests)
+	if err != nil {
+		common.ApiError(c, err)
+		return
 	}
 	channel, err := model.CacheGetChannel(channelId)
 	if err != nil {
@@ -201,19 +326,7 @@ func TestChannelDetailed(c *gin.Context) {
 	startedAt := time.Now()
 	testModel := resolveChannelTestModel(channel, request.Model)
 	endpointType := normalizeChannelTestEndpoint(channel, testModel, request.EndpointType)
-	result := channelDetailedTestResult{
-		Model:        testModel,
-		EndpointType: endpointType,
-		Status:       detailedTestStatusFailed,
-		Performance: detailedPerformanceResult{
-			Status:      detailedTestStatusFailed,
-			UsageSource: "unavailable",
-		},
-		ToolCall: detailedToolCallResult{
-			Status:           detailedTestStatusFailed,
-			ExpectedFunction: detailedTestToolName,
-		},
-	}
+	result := newChannelDetailedTestResult(testModel, endpointType, selected)
 
 	// realtime 端点会退回默认的文本请求类型，但实际走 WebSocket 往返，无法按流式/工具调用口径度量
 	if endpointType == string(constant.EndpointTypeRealtime) {
@@ -227,53 +340,163 @@ func TestChannelDetailed(c *gin.Context) {
 		return
 	}
 
-	observer := newDetailedStreamObserver()
-	performanceContext, performanceCancel := context.WithTimeout(c.Request.Context(), detailedTestSubTimeout)
-	performanceTestResult := runChannelTest(channel, testUserID, testModel, endpointType, true, channelTestOptions{
-		requestContext: performanceContext,
-		buildRequest:   staticChannelTestRequest(performanceRequest),
-		observer:       observer,
-		logContent:     "详细性能测试",
-	})
-	performanceCancel()
-	result.Performance = summarizeDetailedPerformance(performanceTestResult, observer)
-	if performanceTestResult.info != nil {
-		result.UpstreamModel = performanceTestResult.info.UpstreamModelName
+	runner := detailedTestRunner{
+		ginContext: c,
+		channel:    channel,
+		userID:     testUserID,
+		model:      testModel,
+		endpoint:   endpointType,
+		result:     &result,
 	}
-
-	if c.Request.Context().Err() != nil {
-		result.ToolCall.Status = detailedTestStatusSkipped
-		result.ToolCall.Error = "detailed test was canceled"
-	} else {
-		toolContext, toolCancel := context.WithTimeout(c.Request.Context(), detailedTestSubTimeout)
-		toolTestResult := runChannelTest(channel, testUserID, testModel, endpointType, false, channelTestOptions{
-			requestContext:     toolContext,
-			buildRequest:       staticChannelTestRequest(toolRequest),
-			logContent:         "工具调用测试",
-			retainResponseBody: true,
-		})
-		toolCancel()
-		result.ToolCall = summarizeDetailedToolCall(toolTestResult)
-		if result.UpstreamModel == "" && toolTestResult.info != nil {
-			result.UpstreamModel = toolTestResult.info.UpstreamModelName
+	if selected[detailedTestItemPerformance] {
+		if runner.canceled() {
+			result.Performance.markSkipped(detailedReasonCanceled, detailedTestCanceledMessage)
+		} else {
+			observer := newDetailedStreamObserver()
+			performanceTestResult := runner.run(true, "详细性能测试", performanceRequest, channelTestOptions{observer: observer})
+			result.Performance = summarizeDetailedPerformance(performanceTestResult, observer)
 		}
 	}
+	if selected[detailedTestItemToolCall] {
+		if runner.canceled() {
+			result.ToolCall.markSkipped(detailedReasonCanceled, detailedTestCanceledMessage)
+		} else {
+			toolTestResult := runner.run(false, "工具调用测试", toolRequest, channelTestOptions{retainResponseBody: true})
+			result.ToolCall = summarizeDetailedToolCall(toolTestResult)
+		}
+	}
+	for _, item := range detailedTestModalityItems {
+		// 未勾选的子项在初始化时已标记为 not_selected
+		if !selected[item] {
+			continue
+		}
+		summary := result.Multimodal.item(item)
+		if runner.canceled() {
+			summary.markSkipped(detailedReasonCanceled, detailedTestCanceledMessage)
+			continue
+		}
+		fixture, err := newDetailedModalityFixture(item, newDetailedTestRand())
+		if err != nil {
+			summary.Status = detailedTestStatusFailed
+			summary.Error = err.Error()
+			continue
+		}
+		modalityRequest := buildDetailedModalityRequest(fixture, testModel, endpointType, channel)
+		modalityTestResult := runner.run(false, detailedModalityLogContent(item), modalityRequest, channelTestOptions{retainResponseBody: true})
+		*summary = summarizeDetailedModality(modalityTestResult, fixture)
+	}
 
-	result.Status = combineDetailedTestStatus(result.Performance.Status, result.ToolCall.Status)
+	result.Status = combineDetailedTestStatus(append([]string{result.Performance.Status, result.ToolCall.Status}, result.Multimodal.statuses()...)...)
 	result.TotalDurationMs = time.Since(startedAt).Milliseconds()
 	common.ApiSuccess(c, result)
 }
 
-// skipDetailedTest 以“已跳过”返回结果：该端点不适用流式性能与工具调用测试
+// newChannelDetailedTestResult 初始化全部子项：已勾选的子项在执行前记为 failed，未勾选的标记为 not_selected
+func newChannelDetailedTestResult(testModel, endpointType string, selected map[string]bool) channelDetailedTestResult {
+	result := channelDetailedTestResult{
+		Model:        testModel,
+		EndpointType: endpointType,
+		Status:       detailedTestStatusFailed,
+		Performance: detailedPerformanceResult{
+			Status:      detailedTestStatusFailed,
+			UsageSource: "unavailable",
+		},
+		ToolCall: detailedToolCallResult{
+			Status:           detailedTestStatusFailed,
+			ExpectedFunction: detailedTestToolName,
+		},
+		Multimodal: detailedMultimodalResult{
+			Image: detailedModalityResult{Status: detailedTestStatusFailed},
+			PDF:   detailedModalityResult{Status: detailedTestStatusFailed},
+			Audio: detailedModalityResult{Status: detailedTestStatusFailed},
+			Video: detailedModalityResult{Status: detailedTestStatusFailed},
+		},
+	}
+	markNotSelected := func(selected bool, markSkipped func(string, string)) {
+		if !selected {
+			markSkipped(detailedReasonNotSelected, detailedTestNotSelectedMessage)
+		}
+	}
+	markNotSelected(selected[detailedTestItemPerformance], result.Performance.markSkipped)
+	markNotSelected(selected[detailedTestItemToolCall], result.ToolCall.markSkipped)
+	for _, item := range detailedTestModalityItems {
+		markNotSelected(selected[item], result.Multimodal.item(item).markSkipped)
+	}
+	return result
+}
+
+// normalizeDetailedTestItems 解析请求的 tests：省略时使用默认子项；
+// 显式传入时去重并只接受合法名称，空数组视为客户端错误。
+func normalizeDetailedTestItems(requested []string) (map[string]bool, error) {
+	if requested == nil {
+		requested = detailedTestDefaultItems
+	}
+	if len(requested) == 0 {
+		return nil, errors.New("at least one detailed test item is required")
+	}
+	selected := make(map[string]bool, len(requested))
+	for _, item := range requested {
+		if !slices.Contains(detailedTestItems, item) {
+			return nil, fmt.Errorf("unknown detailed test item %q, supported items: %s", item, strings.Join(detailedTestItems, ", "))
+		}
+		selected[item] = true
+	}
+	return selected, nil
+}
+
+// detailedTestRunner 顺序执行子项：统一设置单项超时并回填上游模型名
+type detailedTestRunner struct {
+	ginContext *gin.Context
+	channel    *model.Channel
+	userID     int
+	model      string
+	endpoint   string
+	result     *channelDetailedTestResult
+}
+
+// canceled 父请求是否已取消（客户端断开）；取消后不再发起上游请求
+func (r *detailedTestRunner) canceled() bool {
+	return r.ginContext.Request.Context().Err() != nil
+}
+
+func (r *detailedTestRunner) run(isStream bool, logContent string, request dto.Request, options channelTestOptions) testResult {
+	requestContext, cancel := context.WithTimeout(r.ginContext.Request.Context(), detailedTestSubTimeout)
+	defer cancel()
+	options.requestContext = requestContext
+	options.buildRequest = staticChannelTestRequest(request)
+	options.logContent = logContent
+	testResult := runChannelTest(r.channel, r.userID, r.model, r.endpoint, isStream, options)
+	if r.result.UpstreamModel == "" && testResult.info != nil {
+		r.result.UpstreamModel = testResult.info.UpstreamModelName
+	}
+	return testResult
+}
+
+// skipDetailedTest 以“已跳过”返回结果：该端点不适用详细测试的任何子项
 func skipDetailedTest(c *gin.Context, result *channelDetailedTestResult, elapsed time.Duration) {
 	const reason = "detailed test only supports text generation endpoints"
 	result.Status = detailedTestStatusSkipped
-	result.Performance.Status = detailedTestStatusSkipped
-	result.Performance.Error = reason
-	result.ToolCall.Status = detailedTestStatusSkipped
-	result.ToolCall.Error = reason
+	result.Performance.markSkipped(detailedReasonUnsupportedEndpoint, reason)
+	result.ToolCall.markSkipped(detailedReasonUnsupportedEndpoint, reason)
+	for _, item := range detailedTestModalityItems {
+		result.Multimodal.item(item).markSkipped(detailedReasonUnsupportedEndpoint, reason)
+	}
 	result.TotalDurationMs = elapsed.Milliseconds()
 	common.ApiSuccess(c, result)
+}
+
+// detailedModalityLogContent 多模态子项写入消费日志的内容
+func detailedModalityLogContent(item string) string {
+	switch item {
+	case detailedTestItemImage:
+		return "详细多模态测试（图片）"
+	case detailedTestItemPDF:
+		return "详细多模态测试（PDF）"
+	case detailedTestItemAudio:
+		return "详细多模态测试（音频）"
+	default:
+		return "详细多模态测试（视频）"
+	}
 }
 
 func staticChannelTestRequest(request dto.Request) channelTestRequestBuilder {
@@ -350,15 +573,54 @@ func buildDetailedToolRequest(modelName, endpointType string, channel *model.Cha
 	return request
 }
 
-// detailedOutputTokens 两个子测试各自的输出 token 上限
+// buildDetailedModalityRequest 构造多模态子项的非流式请求：提示词 + 一个媒体部件。
+// anthropic / gemini 端点同样构造 OpenAI 格式，由适配器转换为对应原生格式（与性能、工具子测试一致）。
+func buildDetailedModalityRequest(fixture detailedModalityFixture, modelName, endpointType string, channel *model.Channel) dto.Request {
+	request := buildTestRequest(modelName, endpointType, channel, false)
+	switch req := request.(type) {
+	case *dto.GeneralOpenAIRequest:
+		req.Messages = []dto.Message{{Role: "user", Content: []dto.MediaContent{
+			{Type: dto.ContentTypeText, Text: fixture.prompt},
+			fixture.media,
+		}}}
+		req.Stream = lo.ToPtr(false)
+		req.StreamOptions = nil
+		setDetailedGeneralMaxTokens(req, resolveDetailedOutputTokens(modelName).modality)
+	case *dto.OpenAIResponsesRequest:
+		req.Input, _ = common.Marshal([]map[string]any{{
+			"role": "user",
+			"content": []map[string]any{
+				{"type": "input_text", "text": fixture.prompt},
+				fixture.responsesPart,
+			},
+		}})
+		req.Stream = lo.ToPtr(false)
+		req.StreamOptions = nil
+		req.MaxOutputTokens = lo.ToPtr(resolveDetailedResponsesOutputTokens(modelName).modality)
+	}
+	return request
+}
+
+// detailedOutputTokens 各子测试的输出 token 上限
 type detailedOutputTokens struct {
 	performance uint
 	toolCall    uint
+	modality    uint
 }
 
-// resolveDetailedOutputTokens 按模型确定两个子测试的输出 token 上限。
+// withModality 多模态子测试与工具调用同属需要完整可见回答的非流式请求，输出上限相同
+func (t detailedOutputTokens) withModality() detailedOutputTokens {
+	t.modality = t.toolCall
+	return t
+}
+
+// resolveDetailedOutputTokens 按模型确定各子测试的输出 token 上限。
 // o 系列 / gpt-5 的推理 token 计入输出上限且对外不可见，性能测试也需要更多余量才能看到首个可见 token。
 func resolveDetailedOutputTokens(modelName string) detailedOutputTokens {
+	return resolveDetailedBaseOutputTokens(modelName).withModality()
+}
+
+func resolveDetailedBaseOutputTokens(modelName string) detailedOutputTokens {
 	modelName = strings.ToLower(modelName)
 	switch {
 	case dto.IsOpenAIReasoningOModel(modelName) || dto.IsOpenAIGPT5Model(modelName):
@@ -391,7 +653,7 @@ func resolveDetailedResponsesOutputTokens(modelName string) detailedOutputTokens
 		return detailedOutputTokens{
 			performance: detailedPerformanceReasoningOutputTokens,
 			toolCall:    detailedToolCallReasoningOutputTokens,
-		}
+		}.withModality()
 	}
 	return resolveDetailedOutputTokens(modelName)
 }
@@ -456,6 +718,7 @@ func summarizeDetailedPerformance(result testResult, observer *detailedStreamObs
 
 	if result.localErr != nil || result.newAPIError != nil {
 		summary.Status = detailedTestStatusFailed
+		summary.FailureReason = detailedReasonUpstreamError
 		summary.Error, summary.ErrorCode = detailedTestError(result)
 		return summary
 	}
@@ -491,6 +754,7 @@ func summarizeDetailedToolCall(result testResult) detailedToolCallResult {
 	}
 	if result.localErr != nil || result.newAPIError != nil {
 		summary.Status = detailedTestStatusFailed
+		summary.FailureReason = detailedReasonUpstreamError
 		summary.Error, summary.ErrorCode = detailedTestError(result)
 		return summary
 	}
@@ -503,11 +767,12 @@ func summarizeDetailedToolCall(result testResult) detailedToolCallResult {
 	observation, err := extractDetailedToolCall(result.responseBody, result.info.RelayFormat)
 	summary.FunctionName = observation.name
 	summary.Arguments = observation.arguments
-	truncated := detailedToolCallTruncated(result.responseBody, result.info.RelayFormat)
+	truncated := detailedOutputTruncated(result.responseBody, result.info.RelayFormat)
 	if err != nil {
 		summary.Status = detailedTestStatusFailed
 		summary.Error = err.Error()
 		if truncated {
+			summary.FailureReason = detailedReasonTruncated
 			summary.Error = detailedTestTruncatedError
 		}
 		return summary
@@ -522,6 +787,7 @@ func summarizeDetailedToolCall(result testResult) detailedToolCallResult {
 		summary.Status = detailedTestStatusFailed
 		summary.Error = fmt.Sprintf("tool arguments are not valid JSON: %v", err)
 		if truncated {
+			summary.FailureReason = detailedReasonTruncated
 			summary.Error = detailedTestTruncatedError
 		}
 		return summary
@@ -600,10 +866,10 @@ func jsonResultText(value gjson.Result) string {
 	return value.Raw
 }
 
-// detailedToolCallTruncated 判断非流式响应是否因输出 token 上限被截断。
-// 思考特别长的推理类模型仍可能在产出工具调用前就被截断，
-// 此时按“未包含工具调用”报错会误导使用者，需单独说明。
-func detailedToolCallTruncated(responseBody []byte, relayFormat types.RelayFormat) bool {
+// detailedOutputTruncated 判断非流式响应是否因输出 token 上限被截断。
+// 思考特别长的推理类模型仍可能在产出工具调用或回答之前就被截断，
+// 此时按“未包含工具调用 / 未识别内容”报错会误导使用者，需单独说明。
+func detailedOutputTruncated(responseBody []byte, relayFormat types.RelayFormat) bool {
 	switch relayFormat {
 	case types.RelayFormatOpenAI:
 		return gjson.GetBytes(responseBody, "choices.0.finish_reason").String() == "length"
@@ -646,15 +912,134 @@ func durationPointer(start, end time.Time) *int64 {
 	return &value
 }
 
-func combineDetailedTestStatus(performanceStatus, toolStatus string) string {
-	if performanceStatus == detailedTestStatusPassed && toolStatus == detailedTestStatusPassed {
-		return detailedTestStatusPassed
+// combineDetailedTestStatus 汇总各子项状态。skipped（未勾选 / 端点不适用 / 已取消）不参与统计：
+// 有通过也有失败为 partial，只有失败为 failed，只有通过为 passed，没有可统计的子项为 skipped。
+func combineDetailedTestStatus(statuses ...string) string {
+	var passed, failed int
+	for _, status := range statuses {
+		switch status {
+		case detailedTestStatusPassed:
+			passed++
+		case detailedTestStatusFailed:
+			failed++
+		}
 	}
-	if performanceStatus == detailedTestStatusSkipped && toolStatus == detailedTestStatusSkipped {
+	switch {
+	case failed > 0 && passed > 0:
+		return detailedTestStatusPartial
+	case failed > 0:
+		return detailedTestStatusFailed
+	case passed > 0:
+		return detailedTestStatusPassed
+	default:
 		return detailedTestStatusSkipped
 	}
-	if performanceStatus == detailedTestStatusPassed || toolStatus == detailedTestStatusPassed {
-		return detailedTestStatusPartial
+}
+
+// summarizeDetailedModality 判定多模态子项：请求本身失败归为上游错误；
+// 请求成功但回答中没有期望内容，说明媒体很可能在转换中被丢弃或被模型忽略。
+func summarizeDetailedModality(result testResult, fixture detailedModalityFixture) detailedModalityResult {
+	summary := detailedModalityResult{
+		Status:   detailedTestStatusPassed,
+		Question: fixture.prompt,
+		Expected: fixture.expected,
+		ImageURL: fixture.imageURL,
 	}
-	return detailedTestStatusFailed
+	if result.info != nil {
+		summary.DurationMs = durationMilliseconds(result.info.StartTime, result.responseEndedAt)
+	}
+	if result.localErr != nil || result.newAPIError != nil {
+		summary.Status = detailedTestStatusFailed
+		summary.FailureReason = detailedReasonUpstreamError
+		summary.Error, summary.ErrorCode = detailedTestError(result)
+		return summary
+	}
+	if result.info == nil {
+		summary.Status = detailedTestStatusFailed
+		summary.Error = "relay information is unavailable"
+		return summary
+	}
+
+	response := extractDetailedResponseText(result.responseBody, result.info.RelayFormat)
+	summary.ResponseText = truncateDetailedTestText(response, detailedTestResponseTextLimit)
+	switch {
+	case response != "" && fixture.verify(response):
+		return summary
+	case detailedOutputTruncated(result.responseBody, result.info.RelayFormat):
+		summary.Status = detailedTestStatusFailed
+		summary.FailureReason = detailedReasonTruncated
+		summary.Error = "the output was cut off by the max_tokens limit before the answer completed"
+	case response == "":
+		summary.Status = detailedTestStatusFailed
+		summary.FailureReason = detailedReasonEmptyResponse
+		summary.Error = "the response does not contain any text"
+	default:
+		summary.Status = detailedTestStatusFailed
+		summary.FailureReason = detailedReasonAnswerMismatch
+		summary.Error = fmt.Sprintf("the answer does not contain the expected content: %s", fixture.expected)
+	}
+	return summary
+}
+
+// extractDetailedResponseText 从各协议的非流式响应中提取模型的最终文本回答（不含推理 / 思考内容）。
+// 不复用 relay/helper.ExtractFullTextFromResponse：它把 Responses 响应也按 choices.* 读取。
+func extractDetailedResponseText(responseBody []byte, relayFormat types.RelayFormat) string {
+	var parts []string
+	var appendText func(value gjson.Result)
+	appendText = func(value gjson.Result) {
+		switch {
+		case value.Type == gjson.String:
+			if text := strings.TrimSpace(value.String()); text != "" {
+				parts = append(parts, text)
+			}
+		case value.IsArray():
+			// content 为分段数组时取各段的 text
+			for _, item := range value.Array() {
+				appendText(item.Get("text"))
+			}
+		}
+	}
+	switch relayFormat {
+	case types.RelayFormatOpenAI:
+		for _, choice := range gjson.GetBytes(responseBody, "choices").Array() {
+			appendText(choice.Get("message.content"))
+		}
+	case types.RelayFormatOpenAIResponses:
+		for _, item := range gjson.GetBytes(responseBody, "output").Array() {
+			if item.Get("type").String() != "message" {
+				continue
+			}
+			for _, content := range item.Get("content").Array() {
+				if content.Get("type").String() == "output_text" {
+					appendText(content.Get("text"))
+				}
+			}
+		}
+	case types.RelayFormatClaude:
+		for _, block := range gjson.GetBytes(responseBody, "content").Array() {
+			if block.Get("type").String() == "text" {
+				appendText(block.Get("text"))
+			}
+		}
+	case types.RelayFormatGemini:
+		for _, candidate := range gjson.GetBytes(responseBody, "candidates").Array() {
+			for _, part := range candidate.Get("content.parts").Array() {
+				// thought = true 的 part 是思考内容
+				if part.Get("thought").Bool() {
+					continue
+				}
+				appendText(part.Get("text"))
+			}
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+// truncateDetailedTestText 截断过长的模型回答；按 rune 截断，避免破坏多字节字符
+func truncateDetailedTestText(text string, limit int) string {
+	runes := []rune(text)
+	if len(runes) <= limit {
+		return text
+	}
+	return string(runes[:limit]) + "…"
 }

@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"crypto/md5"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"math"
 	"mime"
 	"mime/multipart"
@@ -61,18 +63,19 @@ func TestComputeEmbeddingFingerprint_FloatArray(t *testing.T) {
 	resp := `{"object":"list","data":[{"object":"embedding","index":0,"embedding":[0.1,0.2,0.3]}],"model":"text-embedding-3-small","usage":{"prompt_tokens":2,"total_tokens":2}}`
 	want := expectedFingerprintFloat(t, []float64{0.1, 0.2, 0.3})
 
-	got, err := computeEmbeddingFingerprint([]byte(resp))
+	got, dimension, err := computeEmbeddingFingerprint([]byte(resp))
 	require.NoError(t, err)
 	require.Equal(t, want, got)
+	require.Equal(t, 3, dimension)
 }
 
 func TestComputeEmbeddingFingerprint_PositiveZeroVsNegativeZero(t *testing.T) {
 	posZero := `{"data":[{"embedding":[0.0]}]}`
 	negZero := `{"data":[{"embedding":[-0.0]}]}`
 
-	posFp, err := computeEmbeddingFingerprint([]byte(posZero))
+	posFp, _, err := computeEmbeddingFingerprint([]byte(posZero))
 	require.NoError(t, err)
-	negFp, err := computeEmbeddingFingerprint([]byte(negZero))
+	negFp, _, err := computeEmbeddingFingerprint([]byte(negZero))
 	require.NoError(t, err)
 
 	require.NotEqual(t, posFp, negFp, "+0 与 -0 位模式不同，指纹应不同")
@@ -86,9 +89,9 @@ func TestComputeEmbeddingFingerprint_MultipleDataItems_Order(t *testing.T) {
 	respAB := `{"data":[{"embedding":[0.1]},{"embedding":[0.2]}]}`
 	respBA := `{"data":[{"embedding":[0.2]},{"embedding":[0.1]}]}`
 
-	fpAB, err := computeEmbeddingFingerprint([]byte(respAB))
+	fpAB, _, err := computeEmbeddingFingerprint([]byte(respAB))
 	require.NoError(t, err)
-	fpBA, err := computeEmbeddingFingerprint([]byte(respBA))
+	fpBA, _, err := computeEmbeddingFingerprint([]byte(respBA))
 	require.NoError(t, err)
 
 	require.NotEqual(t, fpAB, fpBA, "不同顺序的 data 项应产生不同指纹")
@@ -97,12 +100,46 @@ func TestComputeEmbeddingFingerprint_MultipleDataItems_Order(t *testing.T) {
 }
 
 func TestComputeEmbeddingFingerprint_Base64Strings(t *testing.T) {
+	// "YWJjZA==" 解码为 "abcd"（4 字节）→ 按 float32 换算维度为 1
 	resp := `{"data":[{"embedding":"YWJjZA=="},{"embedding":"ZXZl"}]}`
 	want := expectedFingerprintStrings(t, "YWJjZA==", "ZXZl")
 
-	got, err := computeEmbeddingFingerprint([]byte(resp))
+	got, dimension, err := computeEmbeddingFingerprint([]byte(resp))
 	require.NoError(t, err)
 	require.Equal(t, want, got)
+	require.Equal(t, 1, dimension)
+}
+
+// TestComputeEmbeddingFingerprint_Base64Dimension 维度换算按 data 首项：
+// base64 按 OpenAI 规范解码为 float32 小端数组，维度 = 字节数 / 4。
+func TestComputeEmbeddingFingerprint_Base64Dimension(t *testing.T) {
+	encoded := base64.StdEncoding.EncodeToString([]byte{0, 0, 128, 63, 0, 0, 0, 64}) // [1.0, 2.0]
+	resp := fmt.Sprintf(`{"data":[{"embedding":%q}]}`, encoded)
+
+	_, dimension, err := computeEmbeddingFingerprint([]byte(resp))
+	require.NoError(t, err)
+	require.Equal(t, 2, dimension)
+}
+
+// TestComputeEmbeddingFingerprint_Base64DimensionUnknown 解码失败或字节数非 4 的倍数时，
+// 维度返回 0（未知），指纹仍正常返回。
+func TestComputeEmbeddingFingerprint_Base64DimensionUnknown(t *testing.T) {
+	invalid := `{"data":[{"embedding":"!!not-base64!!"}]}`
+	fp, dimension, err := computeEmbeddingFingerprint([]byte(invalid))
+	require.NoError(t, err)
+	require.Equal(t, 0, dimension)
+	require.Equal(t, expectedFingerprintStrings(t, "!!not-base64!!"), fp)
+
+	oddBytes := `{"data":[{"embedding":"YWJj"}]}` // "abc" 3 字节，非 4 的倍数
+	_, dimension, err = computeEmbeddingFingerprint([]byte(oddBytes))
+	require.NoError(t, err)
+	require.Equal(t, 0, dimension)
+
+	// 5 字节：整除会被算成 1 维，必须按未知处理
+	fiveBytes := fmt.Sprintf(`{"data":[{"embedding":%q}]}`, base64.StdEncoding.EncodeToString([]byte{1, 2, 3, 4, 5}))
+	_, dimension, err = computeEmbeddingFingerprint([]byte(fiveBytes))
+	require.NoError(t, err)
+	require.Equal(t, 0, dimension)
 }
 
 // TestComputeEmbeddingFingerprint_Base64Separator 消除拼接歧义：
@@ -111,9 +148,9 @@ func TestComputeEmbeddingFingerprint_Base64Separator(t *testing.T) {
 	respAB_C := `{"data":[{"embedding":"ab"},{"embedding":"c"}]}`
 	respA_BC := `{"data":[{"embedding":"a"},{"embedding":"bc"}]}`
 
-	fp1, err := computeEmbeddingFingerprint([]byte(respAB_C))
+	fp1, _, err := computeEmbeddingFingerprint([]byte(respAB_C))
 	require.NoError(t, err)
-	fp2, err := computeEmbeddingFingerprint([]byte(respA_BC))
+	fp2, _, err := computeEmbeddingFingerprint([]byte(respA_BC))
 	require.NoError(t, err)
 
 	require.NotEqual(t, fp1, fp2, "0x00 分隔符应消除拼接歧义，二者指纹必须不同")
@@ -122,19 +159,19 @@ func TestComputeEmbeddingFingerprint_Base64Separator(t *testing.T) {
 }
 
 func TestComputeEmbeddingFingerprint_InvalidJSON(t *testing.T) {
-	_, err := computeEmbeddingFingerprint([]byte(`not a json`))
+	_, _, err := computeEmbeddingFingerprint([]byte(`not a json`))
 	require.Error(t, err)
 }
 
 func TestComputeEmbeddingFingerprint_EmptyData(t *testing.T) {
-	_, err := computeEmbeddingFingerprint([]byte(`{"data":[]}`))
+	_, _, err := computeEmbeddingFingerprint([]byte(`{"data":[]}`))
 	require.Error(t, err)
 }
 
 func TestComputeEmbeddingFingerprint_MixedTypes(t *testing.T) {
 	// 同一 data 中既有数组又有字符串 → 应返回 error
 	resp := `{"data":[{"embedding":[0.1,0.2]},{"embedding":"YWJj"}]}`
-	_, err := computeEmbeddingFingerprint([]byte(resp))
+	_, _, err := computeEmbeddingFingerprint([]byte(resp))
 	require.Error(t, err)
 }
 
@@ -143,9 +180,9 @@ func TestComputeEmbeddingFingerprint_FloatVsStringPathsDiffer(t *testing.T) {
 	floatResp := `{"data":[{"embedding":[0.1,0.2]}]}`
 	strResp := `{"data":[{"embedding":"0.1,0.2"}]}`
 
-	floatFp, err := computeEmbeddingFingerprint([]byte(floatResp))
+	floatFp, _, err := computeEmbeddingFingerprint([]byte(floatResp))
 	require.NoError(t, err)
-	strFp, err := computeEmbeddingFingerprint([]byte(strResp))
+	strFp, _, err := computeEmbeddingFingerprint([]byte(strResp))
 	require.NoError(t, err)
 	require.NotEqual(t, floatFp, strFp)
 }

@@ -16,7 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { toast } from 'sonner'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { testChannel } from '../api'
+import type { ChannelTestResponse } from '../types'
+import { handleTestChannel } from './channel-actions'
 
 vi.mock('sonner', () => ({
   toast: {
@@ -39,14 +43,11 @@ vi.mock('../api', async (importOriginal) => {
   }
 })
 
-import { toast } from 'sonner'
-import { testChannel } from '../api'
-import { handleTestChannel } from './channel-actions'
-import type { ChannelTestResponse } from '../types'
-
 const mockedTestChannel = vi.mocked(testChannel)
 
-const mockSuccessResponse = (overrides: Partial<ChannelTestResponse> = {}): ChannelTestResponse => ({
+const mockSuccessResponse = (
+  overrides: Partial<ChannelTestResponse> = {}
+): ChannelTestResponse => ({
   success: true,
   message: '',
   time: 1.25, // 后端单位为秒
@@ -64,18 +65,32 @@ describe('handleTestChannel', () => {
 
     await handleTestChannel(1, undefined, onTestComplete)
 
-    expect(onTestComplete).toHaveBeenCalledWith(true, 1250, undefined, undefined, undefined)
+    expect(onTestComplete).toHaveBeenCalledWith(
+      true,
+      1250,
+      undefined,
+      undefined,
+      undefined,
+      undefined
+    )
   })
 
-  it('should pass through fingerprint in callback', async () => {
+  it('should pass through fingerprint and dimension in callback', async () => {
     mockedTestChannel.mockResolvedValue(
-      mockSuccessResponse({ time: 0.5, fingerprint: 'abc123' })
+      mockSuccessResponse({ time: 0.5, fingerprint: 'abc123', dimension: 1536 })
     )
     const onTestComplete = vi.fn()
 
     await handleTestChannel(1, undefined, onTestComplete)
 
-    expect(onTestComplete).toHaveBeenCalledWith(true, 500, undefined, undefined, 'abc123')
+    expect(onTestComplete).toHaveBeenCalledWith(
+      true,
+      500,
+      undefined,
+      undefined,
+      'abc123',
+      1536
+    )
   })
 
   it('should call testChannel without payload when no options given', async () => {
@@ -116,7 +131,12 @@ describe('handleTestChannel', () => {
     await handleTestChannel(1, undefined, onTestComplete)
 
     expect(toast.error).toHaveBeenCalled()
-    expect(onTestComplete).toHaveBeenCalledWith(false, undefined, 'upstream error', 'bad_response')
+    expect(onTestComplete).toHaveBeenCalledWith(
+      false,
+      undefined,
+      'upstream error',
+      'bad_response'
+    )
   })
 
   it('should report failure when API throws', async () => {
@@ -127,6 +147,10 @@ describe('handleTestChannel', () => {
 
     await handleTestChannel(1, undefined, onTestComplete)
 
-    expect(onTestComplete).toHaveBeenCalledWith(false, undefined, 'network error')
+    expect(onTestComplete).toHaveBeenCalledWith(
+      false,
+      undefined,
+      'network error'
+    )
   })
 })

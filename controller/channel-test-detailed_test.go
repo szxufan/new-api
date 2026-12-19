@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/types"
 
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
@@ -326,10 +328,68 @@ func TestDetailedPerformancePromptHasUniqueMarker(t *testing.T) {
 }
 
 func TestCombineDetailedTestStatus(t *testing.T) {
-	require.Equal(t, detailedTestStatusPassed, combineDetailedTestStatus(detailedTestStatusPassed, detailedTestStatusPassed))
-	require.Equal(t, detailedTestStatusPartial, combineDetailedTestStatus(detailedTestStatusPassed, detailedTestStatusFailed))
-	require.Equal(t, detailedTestStatusFailed, combineDetailedTestStatus(detailedTestStatusFailed, detailedTestStatusSkipped))
-	require.Equal(t, detailedTestStatusSkipped, combineDetailedTestStatus(detailedTestStatusSkipped, detailedTestStatusSkipped))
+	passed, failed, skipped := detailedTestStatusPassed, detailedTestStatusFailed, detailedTestStatusSkipped
+	require.Equal(t, passed, combineDetailedTestStatus(passed, passed))
+	require.Equal(t, detailedTestStatusPartial, combineDetailedTestStatus(passed, failed))
+	require.Equal(t, failed, combineDetailedTestStatus(failed, skipped))
+	require.Equal(t, skipped, combineDetailedTestStatus(skipped, skipped))
+
+	// skipped（未勾选 / 端点不适用 / 已取消）不参与统计，不会拉低总体状态
+	require.Equal(t, passed, combineDetailedTestStatus(passed, skipped))
+	require.Equal(t, passed, combineDetailedTestStatus(passed, passed, skipped, skipped, skipped, skipped))
+	require.Equal(t, detailedTestStatusPartial, combineDetailedTestStatus(passed, passed, failed, skipped))
+	require.Equal(t, detailedTestStatusPartial, combineDetailedTestStatus(passed, failed, failed, failed, failed))
+	require.Equal(t, failed, combineDetailedTestStatus(failed, failed, skipped))
+	require.Equal(t, skipped, combineDetailedTestStatus(skipped, skipped, skipped, skipped, skipped, skipped))
+	require.Equal(t, skipped, combineDetailedTestStatus())
+}
+
+// newChannelDetailedTestResult 未勾选的子项标记为 skipped + not_selected，已勾选的子项在执行前为 failed
+func TestNewChannelDetailedTestResultSelection(t *testing.T) {
+	selected, err := normalizeDetailedTestItems([]string{detailedTestItemToolCall, detailedTestItemAudio})
+	require.NoError(t, err)
+	result := newChannelDetailedTestResult("gpt-4o-mini", "openai", selected)
+
+	require.Equal(t, detailedTestStatusSkipped, result.Performance.Status)
+	require.Equal(t, detailedReasonNotSelected, result.Performance.FailureReason)
+	// 工具调用已勾选：执行前保持 failed，且没有跳过原因
+	require.Equal(t, detailedTestStatusFailed, result.ToolCall.Status)
+	require.Empty(t, result.ToolCall.FailureReason)
+	require.Equal(t, detailedTestToolName, result.ToolCall.ExpectedFunction)
+	for _, item := range detailedTestModalityItems {
+		summary := result.Multimodal.item(item)
+		require.NotNil(t, summary, item)
+		if item == detailedTestItemAudio {
+			require.Equal(t, detailedTestStatusFailed, summary.Status)
+			require.Empty(t, summary.FailureReason)
+			continue
+		}
+		require.Equal(t, detailedTestStatusSkipped, summary.Status, item)
+		require.Equal(t, detailedReasonNotSelected, summary.FailureReason, item)
+		require.Equal(t, detailedTestNotSelectedMessage, summary.Error, item)
+	}
+	require.Nil(t, result.Multimodal.item("hologram"))
+	require.Equal(t, "unavailable", result.Performance.UsageSource)
+}
+
+// 端点不适用详细测试时，全部子项（含多模态）都应为 skipped + unsupported_endpoint
+func TestSkipDetailedTestMarksEveryItem(t *testing.T) {
+	selected, err := normalizeDetailedTestItems(nil)
+	require.NoError(t, err)
+	result := newChannelDetailedTestResult("gpt-4o-mini", "openai", selected)
+	recorder := httptest.NewRecorder()
+	ginContext, _ := gin.CreateTestContext(recorder)
+	ginContext.Request = httptest.NewRequest(http.MethodPost, "/api/channel/test/1/detailed", nil)
+	skipDetailedTest(ginContext, &result, 1500*time.Millisecond)
+
+	require.Equal(t, detailedTestStatusSkipped, result.Status)
+	require.Equal(t, int64(1500), result.TotalDurationMs)
+	statuses := append([]string{result.Performance.Status, result.ToolCall.Status}, result.Multimodal.statuses()...)
+	for _, status := range statuses {
+		require.Equal(t, detailedTestStatusSkipped, status)
+	}
+	require.Equal(t, detailedReasonUnsupportedEndpoint, result.Performance.FailureReason)
+	require.Equal(t, detailedReasonUnsupportedEndpoint, result.Multimodal.Video.FailureReason)
 }
 
 func TestSummarizeDetailedToolCallReportsTruncation(t *testing.T) {

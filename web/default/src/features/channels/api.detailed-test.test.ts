@@ -49,4 +49,18 @@ describe('testChannelDetailed', () => {
       { signal: controller.signal, skipErrorHandler: true }
     )
   })
+
+  it('passes the selected test items through to the backend', async () => {
+    mockedPost.mockResolvedValue({ data: { success: true } })
+
+    await testChannelDetailed(7, {
+      tests: ['performance', 'image', 'audio'],
+    })
+
+    expect(mockedPost).toHaveBeenCalledWith(
+      '/api/channel/test/7/detailed',
+      { tests: ['performance', 'image', 'audio'] },
+      { signal: undefined, skipErrorHandler: true }
+    )
+  })
 })

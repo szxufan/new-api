@@ -97,6 +97,8 @@ type TestResult = {
   error?: string
   errorCode?: string
   fingerprint?: string
+  // embedding 测试返回的向量维度；缺省表示非 embedding 测试或后端无法解析
+  dimension?: number
 }
 
 const endpointTypeOptions: Array<{ value: string; label: string }> = [
@@ -336,13 +338,14 @@ export function ChannelTestDialog({
             endpointType: endpointType === 'auto' ? undefined : endpointType,
             stream: isStreamTest || undefined,
           },
-          (success, responseTime, error, errorCode, fingerprint) => {
+          (success, responseTime, error, errorCode, fingerprint, dimension) => {
             updateTestResult(model, {
               status: success ? 'success' : 'error',
               responseTime,
               error,
               errorCode,
               fingerprint,
+              dimension,
             })
           }
         )
@@ -754,6 +757,11 @@ function TestStatusCell({
         {typeof result.responseTime === 'number' && (
           <span className='text-muted-foreground truncate'>
             {formatResponseTime(result.responseTime, t)}
+          </span>
+        )}
+        {typeof result.dimension === 'number' && result.dimension > 0 && (
+          <span className='text-muted-foreground truncate'>
+            {t('Embedding dimension')}: {result.dimension}
           </span>
         )}
         {result.fingerprint && (

@@ -216,6 +216,9 @@ export interface ChannelTestResponse {
   // embedding 端点测试时返回的向量 MD5 指纹，用于人工对比不同 embedding 模型/渠道是否兼容。
   // 非 embedding 测试不携带该字段。
   fingerprint?: string
+  // embedding 端点测试时返回的向量维度（base64 响应按 float32 换算；0/缺省表示未知）。
+  // 非 embedding 测试不携带该字段。
+  dimension?: number
   data?: {
     response_time?: number
     error?: string
@@ -225,10 +228,29 @@ export interface ChannelTestResponse {
 export type ChannelDetailedTestStatus =
   'passed' | 'partial' | 'failed' | 'skipped'
 
+/** 多模态子项 */
+export type ChannelDetailedModalityItem = 'image' | 'pdf' | 'audio' | 'video'
+
+/** 详细测试的子项，取值与后端 tests 参数一致 */
+export type ChannelDetailedTestItem =
+  'performance' | 'tool_call' | ChannelDetailedModalityItem
+
+/** 子项未通过或被跳过的归类 */
+export type ChannelDetailedFailureReason =
+  | 'not_selected'
+  | 'unsupported_endpoint'
+  | 'canceled'
+  | 'upstream_error'
+  | 'answer_mismatch'
+  | 'empty_response'
+  | 'truncated'
+  | string
+
 export interface ChannelDetailedPerformanceResult {
   status: ChannelDetailedTestStatus
   error?: string
   error_code?: string
+  failure_reason?: ChannelDetailedFailureReason
   first_event_ms: number | null
   first_token_ms: number | null
   generation_ms: number | null
@@ -245,12 +267,34 @@ export interface ChannelDetailedToolCallResult {
   status: ChannelDetailedTestStatus
   error?: string
   error_code?: string
+  failure_reason?: ChannelDetailedFailureReason
   duration_ms: number
   expected_function: string
   function_name?: string
   arguments?: string
   arguments_valid: boolean
   location?: string
+}
+
+/** 多模态子项的结果：一次非流式请求，校验模型是否真正读取了媒体内容 */
+export interface ChannelDetailedModalityResult {
+  status: ChannelDetailedTestStatus
+  error?: string
+  error_code?: string
+  failure_reason?: ChannelDetailedFailureReason
+  duration_ms: number
+  question?: string
+  expected?: string
+  response_text?: string
+  /** 仅图片子项：发给模型的测试图片（data URL） */
+  image_url?: string
+}
+
+export interface ChannelDetailedMultimodalResult {
+  image: ChannelDetailedModalityResult
+  pdf: ChannelDetailedModalityResult
+  audio: ChannelDetailedModalityResult
+  video: ChannelDetailedModalityResult
 }
 
 export interface ChannelDetailedTestResult {
@@ -261,6 +305,8 @@ export interface ChannelDetailedTestResult {
   total_duration_ms: number
   performance: ChannelDetailedPerformanceResult
   tool_call: ChannelDetailedToolCallResult
+  /** 旧版本后端不返回该字段 */
+  multimodal?: ChannelDetailedMultimodalResult
 }
 
 export interface ChannelDetailedTestResponse {

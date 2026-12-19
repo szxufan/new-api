@@ -19,7 +19,12 @@ For commercial licensing, please contact support@quantumnous.com
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { testChannelDetailed } from '../../api'
-import type { ChannelDetailedTestResult } from '../../types'
+import type {
+  ChannelDetailedModalityItem,
+  ChannelDetailedModalityResult,
+  ChannelDetailedMultimodalResult,
+  ChannelDetailedTestResult,
+} from '../../types'
 import { ChannelDetailedTestPanel } from './channel-detailed-test-panel'
 
 vi.mock('react-i18next', () => ({
@@ -39,9 +44,36 @@ vi.mock('../../api', async (importOriginal) => {
 
 const mockedTestChannelDetailed = vi.mocked(testChannelDetailed)
 
+const MODALITY_ITEMS: readonly ChannelDetailedModalityItem[] = [
+  'image',
+  'pdf',
+  'audio',
+  'video',
+]
+
+// 夹具总是包含多模态结果；接口类型里该字段可选，是为了兼容旧版本后端
+type MockResult = ChannelDetailedTestResult & {
+  multimodal: ChannelDetailedMultimodalResult
+}
+
+function mockModality(
+  overrides: Partial<ChannelDetailedModalityResult> = {}
+): ChannelDetailedModalityResult {
+  return {
+    status: 'failed',
+    error: 'the answer does not contain the expected content: K7TQ2',
+    failure_reason: 'answer_mismatch',
+    duration_ms: 0,
+    question: 'Read the code word printed in the image.',
+    expected: 'K7TQ2',
+    response_text: 'I cannot see any image',
+    ...overrides,
+  }
+}
+
 function mockResult(
   overrides: Partial<ChannelDetailedTestResult> = {}
-): ChannelDetailedTestResult {
+): MockResult {
   return {
     model: 'gpt-4o-mini',
     status: 'partial',
@@ -66,6 +98,12 @@ function mockResult(
       expected_function: 'get_current_weather',
       arguments_valid: false,
     },
+    multimodal: {
+      image: mockModality(),
+      pdf: mockModality({ expected: 'AB3CD' }),
+      audio: mockModality({ expected: '3' }),
+      video: mockModality({ expected: 'red circle, green square' }),
+    },
     ...overrides,
   }
 }
@@ -78,9 +116,25 @@ function deferred<T>() {
   return { promise, resolve }
 }
 
+function renderPanel(
+  onRunningChange?: (running: boolean) => void
+): ReturnType<typeof render> {
+  return render(
+    <ChannelDetailedTestPanel
+      key='open'
+      channelId={7}
+      models={['gpt-4o-mini']}
+      defaultTestModel='gpt-4o-mini'
+      endpointType='auto'
+      onRunningChange={onRunningChange}
+    />
+  )
+}
+
 describe('ChannelDetailedTestPanel', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    localStorage.removeItem('channels-detailed-test-items')
   })
 
   it('renders independent performance and tool results', async () => {
@@ -88,28 +142,26 @@ describe('ChannelDetailedTestPanel', () => {
       success: true,
       data: mockResult(),
     })
-    render(
-      <ChannelDetailedTestPanel
-        key='open'
-        channelId={7}
-        models={['gpt-4o-mini']}
-        defaultTestModel='gpt-4o-mini'
-        endpointType='auto'
-      />
-    )
+    renderPanel()
 
     fireEvent.click(screen.getByRole('button', { name: 'Run detailed test' }))
 
     expect(await screen.findByText('Partially passed')).toBeInTheDocument()
-    expect(screen.getByText('Streaming performance')).toBeInTheDocument()
+    // 既作为勾选项出现，也作为结果卡片标题出现
+    expect(screen.getAllByText('Streaming performance')).toHaveLength(2)
     expect(screen.getByText('10000.00 tokens/s')).toBeInTheDocument()
     expect(screen.getByText('100.00 tokens/s')).toBeInTheDocument()
     expect(
       screen.getByText('response does not contain a tool call')
     ).toBeInTheDocument()
+    // 默认勾选性能、工具调用、图片理解
     expect(mockedTestChannelDetailed).toHaveBeenCalledWith(
       7,
-      { model: 'gpt-4o-mini', endpoint_type: undefined },
+      {
+        model: 'gpt-4o-mini',
+        endpoint_type: undefined,
+        tests: ['performance', 'tool_call', 'image'],
+      },
       expect.any(AbortSignal)
     )
   })
@@ -119,6 +171,7 @@ describe('ChannelDetailedTestPanel', () => {
     skipped.performance = {
       ...skipped.performance,
       status: 'skipped',
+      failure_reason: 'unsupported_endpoint',
       first_event_ms: null,
       first_token_ms: null,
       generation_ms: null,
@@ -128,28 +181,218 @@ describe('ChannelDetailedTestPanel', () => {
     skipped.tool_call = {
       ...skipped.tool_call,
       status: 'skipped',
+      failure_reason: 'unsupported_endpoint',
       error: 'unsupported endpoint',
+    }
+    for (const item of MODALITY_ITEMS) {
+      skipped.multimodal[item] = mockModality({
+        status: 'skipped',
+        failure_reason: 'unsupported_endpoint',
+        error: 'unsupported endpoint',
+      })
     }
     mockedTestChannelDetailed.mockResolvedValue({
       success: true,
       data: skipped,
     })
 
-    render(
-      <ChannelDetailedTestPanel
-        key='open'
-        channelId={7}
-        models={['text-embedding-3-small']}
-        endpointType='auto'
-      />
-    )
+    renderPanel()
     fireEvent.click(screen.getByRole('button', { name: 'Run detailed test' }))
 
-    await waitFor(() => expect(screen.getAllByText('Skipped')).toHaveLength(3))
-    expect(screen.getByText('unsupported endpoint')).toBeInTheDocument()
+    // 总体状态 + 性能 + 工具调用 + 四个多模态子项
+    await waitFor(() => expect(screen.getAllByText('Skipped')).toHaveLength(7))
+    expect(screen.getAllByText('unsupported endpoint')).toHaveLength(5)
     expect(screen.queryByText('No')).not.toBeInTheDocument()
     expect(
       screen.queryByRole('button', { name: 'Cancel test' })
+    ).not.toBeInTheDocument()
+  })
+
+  it('renders multimodal results with hints for each failure reason', async () => {
+    const result = mockResult({ status: 'partial' })
+    result.multimodal.image = mockModality({
+      status: 'passed',
+      error: undefined,
+      failure_reason: undefined,
+      duration_ms: 850,
+      response_text: 'K7TQ2',
+      image_url: 'data:image/png;base64,AAAA',
+    })
+    result.multimodal.pdf = mockModality({
+      failure_reason: 'upstream_error',
+      error: 'file input is not supported',
+    })
+    result.multimodal.audio = mockModality({
+      status: 'skipped',
+      failure_reason: 'not_selected',
+      error: 'detailed test item was not selected',
+      expected: undefined,
+      response_text: undefined,
+    })
+    result.multimodal.video = mockModality({
+      failure_reason: 'truncated',
+      error: 'the output was cut off by the max_tokens limit',
+      response_text: 'red circle, green',
+    })
+    mockedTestChannelDetailed.mockResolvedValue({ success: true, data: result })
+
+    renderPanel()
+    fireEvent.click(screen.getByRole('button', { name: 'Run detailed test' }))
+
+    expect(await screen.findByText('Multimodal input')).toBeInTheDocument()
+    // 既作为勾选项出现，也作为结果子块标题出现
+    for (const label of [
+      'Image understanding',
+      'PDF document',
+      'Audio input',
+      'Video Input',
+    ]) {
+      expect(screen.getAllByText(label)).toHaveLength(2)
+    }
+    // 图片：缩略图 + 期望答案 + 模型回答
+    expect(screen.getByRole('img', { name: 'Test image' })).toHaveAttribute(
+      'src',
+      'data:image/png;base64,AAAA'
+    )
+    expect(screen.getByText('850 ms')).toBeInTheDocument()
+    // answer_mismatch 的默认提示不应出现在通过的图片子块里
+    expect(screen.getAllByText('Passed').length).toBeGreaterThan(0)
+
+    // 上游拒绝：提示 + 原始错误
+    expect(
+      screen.getByText(/The upstream rejected the request/)
+    ).toBeInTheDocument()
+    expect(screen.getByText('file input is not supported')).toBeInTheDocument()
+    // 截断：提示而不是原始英文错误
+    expect(
+      screen.getByText(/The output was cut off by the max_tokens limit before/)
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByText('the output was cut off by the max_tokens limit')
+    ).not.toBeInTheDocument()
+    // 未选择：中性文案
+    expect(screen.getByText('Not selected')).toBeInTheDocument()
+    expect(
+      screen.queryByText('detailed test item was not selected')
+    ).not.toBeInTheDocument()
+  })
+
+  it('shows not-selected items neutrally and keeps them out of the result metrics', async () => {
+    const result = mockResult({ status: 'passed' })
+    result.performance = {
+      ...result.performance,
+      status: 'skipped',
+      failure_reason: 'not_selected',
+      error: 'detailed test item was not selected',
+    }
+    result.tool_call = {
+      ...result.tool_call,
+      status: 'skipped',
+      failure_reason: 'not_selected',
+      error: 'detailed test item was not selected',
+    }
+    for (const item of MODALITY_ITEMS) {
+      result.multimodal[item] = mockModality({
+        status: 'skipped',
+        failure_reason: 'not_selected',
+        error: 'detailed test item was not selected',
+      })
+    }
+    mockedTestChannelDetailed.mockResolvedValue({ success: true, data: result })
+
+    renderPanel()
+    fireEvent.click(screen.getByRole('button', { name: 'Run detailed test' }))
+
+    await waitFor(() =>
+      expect(screen.getAllByText('Not selected')).toHaveLength(6)
+    )
+    // 未执行的子项不渲染期望答案等指标
+    expect(screen.queryByText('Expected answer')).not.toBeInTheDocument()
+    expect(
+      screen.queryByText('detailed test item was not selected')
+    ).not.toBeInTheDocument()
+  })
+
+  it('sends only the selected items and persists the selection', async () => {
+    mockedTestChannelDetailed.mockResolvedValue({
+      success: true,
+      data: mockResult(),
+    })
+    renderPanel()
+
+    const imageCheckbox = screen.getByRole('checkbox', {
+      name: 'Image understanding',
+    })
+    const audioCheckbox = screen.getByRole('checkbox', {
+      name: 'Audio input',
+    })
+    expect(imageCheckbox).toBeChecked()
+    expect(audioCheckbox).not.toBeChecked()
+
+    fireEvent.click(imageCheckbox)
+    fireEvent.click(audioCheckbox)
+    expect(imageCheckbox).not.toBeChecked()
+    expect(audioCheckbox).toBeChecked()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Run detailed test' }))
+    await screen.findByText('Partially passed')
+    // 顺序始终按后端执行顺序，而不是点击顺序
+    expect(mockedTestChannelDetailed.mock.calls[0][1]).toEqual({
+      model: 'gpt-4o-mini',
+      endpoint_type: undefined,
+      tests: ['performance', 'tool_call', 'audio'],
+    })
+    expect(
+      JSON.parse(localStorage.getItem('channels-detailed-test-items') ?? 'null')
+    ).toEqual(['performance', 'tool_call', 'audio'])
+  })
+
+  it('restores the persisted selection and blocks running with no item selected', async () => {
+    localStorage.setItem(
+      'channels-detailed-test-items',
+      JSON.stringify(['video', 'pdf', 'unknown-item'])
+    )
+    mockedTestChannelDetailed.mockResolvedValue({
+      success: true,
+      data: mockResult(),
+    })
+    renderPanel()
+
+    expect(screen.getByRole('checkbox', { name: 'Video Input' })).toBeChecked()
+    expect(
+      screen.getByRole('checkbox', { name: 'Streaming performance' })
+    ).not.toBeChecked()
+
+    // 非法的持久化值被忽略，其余保留
+    expect(
+      screen.queryByRole('checkbox', { name: 'unknown-item' })
+    ).not.toBeInTheDocument()
+
+    // 取消全部勾选后不能运行，也不把空选择写入本地存储
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Video Input' }))
+    expect(
+      screen.getByRole('button', { name: 'Run detailed test' })
+    ).toBeEnabled()
+    fireEvent.click(screen.getByRole('checkbox', { name: 'PDF document' }))
+    expect(
+      screen.getByText('Select at least one test item.')
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: 'Run detailed test' })
+    ).toBeDisabled()
+    expect(mockedTestChannelDetailed).not.toHaveBeenCalled()
+    // 仍有勾选时正常持久化；清空后不写入，避免下次打开时处于无法运行的状态
+    expect(localStorage.getItem('channels-detailed-test-items')).toBe(
+      JSON.stringify(['pdf'])
+    )
+
+    // 重新勾选后恢复可用
+    fireEvent.click(screen.getByRole('checkbox', { name: 'PDF document' }))
+    expect(
+      screen.getByRole('button', { name: 'Run detailed test' })
+    ).toBeEnabled()
+    expect(
+      screen.queryByText('Select at least one test item.')
     ).not.toBeInTheDocument()
   })
 
@@ -171,14 +414,7 @@ describe('ChannelDetailedTestPanel', () => {
       data: secondResult,
     })
 
-    const { rerender } = render(
-      <ChannelDetailedTestPanel
-        key='open'
-        channelId={7}
-        models={['gpt-4o-mini']}
-        endpointType='auto'
-      />
-    )
+    const { rerender } = renderPanel()
     fireEvent.click(screen.getByRole('button', { name: 'Run detailed test' }))
     const firstSignal = mockedTestChannelDetailed.mock.calls[0][2]!
 
@@ -223,15 +459,7 @@ describe('ChannelDetailedTestPanel', () => {
       .mockReturnValueOnce(second.promise)
     const onRunningChange = vi.fn()
 
-    render(
-      <ChannelDetailedTestPanel
-        key='open'
-        channelId={7}
-        models={['gpt-4o-mini']}
-        endpointType='auto'
-        onRunningChange={onRunningChange}
-      />
-    )
+    renderPanel(onRunningChange)
     fireEvent.click(screen.getByRole('button', { name: 'Run detailed test' }))
     expect(onRunningChange).toHaveBeenLastCalledWith(true)
     const firstSignal = mockedTestChannelDetailed.mock.calls[0][2]!
@@ -291,14 +519,7 @@ describe('ChannelDetailedTestPanel', () => {
       data: unsupported,
     })
 
-    render(
-      <ChannelDetailedTestPanel
-        key='open'
-        channelId={7}
-        models={['gpt-4o-mini']}
-        endpointType='auto'
-      />
-    )
+    renderPanel()
     fireEvent.click(screen.getByRole('button', { name: 'Run detailed test' }))
 
     expect(
@@ -306,8 +527,9 @@ describe('ChannelDetailedTestPanel', () => {
     ).toHaveLength(2)
     expect(screen.queryByText('Not tested')).not.toBeInTheDocument()
     // 性能：首个事件 / TTFT / Prefill / Decode / 生成耗时 / 流结束原因 / 总耗时；
-    // 工具调用：实际函数 / location 参数 / 总耗时
-    expect(screen.getAllByText('-')).toHaveLength(10)
+    // 工具调用：实际函数 / location 参数 / 总耗时；
+    // 多模态：四个子项各自的耗时
+    expect(screen.getAllByText('-')).toHaveLength(14)
   })
 
   it('tells the parent when unmounted during a run so it can leave the running state', async () => {
@@ -319,15 +541,7 @@ describe('ChannelDetailedTestPanel', () => {
     mockedTestChannelDetailed.mockReturnValueOnce(pending.promise)
     const onRunningChange = vi.fn()
 
-    const { unmount } = render(
-      <ChannelDetailedTestPanel
-        key='open'
-        channelId={7}
-        models={['gpt-4o-mini']}
-        endpointType='auto'
-        onRunningChange={onRunningChange}
-      />
-    )
+    const { unmount } = renderPanel(onRunningChange)
     fireEvent.click(screen.getByRole('button', { name: 'Run detailed test' }))
     const signal = mockedTestChannelDetailed.mock.calls[0][2]!
 
@@ -344,15 +558,7 @@ describe('ChannelDetailedTestPanel', () => {
     }>()
     mockedTestChannelDetailed.mockReturnValueOnce(pending.promise)
 
-    const { rerender } = render(
-      <ChannelDetailedTestPanel
-        key='open'
-        channelId={7}
-        models={['gpt-4o-mini']}
-        endpointType='auto'
-        onRunningChange={() => {}}
-      />
-    )
+    const { rerender } = renderPanel()
     fireEvent.click(screen.getByRole('button', { name: 'Run detailed test' }))
     const signal = mockedTestChannelDetailed.mock.calls[0][2]!
 

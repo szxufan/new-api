@@ -25,6 +25,7 @@ import type {
   BatchSetTagParams,
   Channel,
   ChannelBalanceResponse,
+  ChannelDetailedTestItem,
   ChannelDetailedTestResponse,
   ChannelTestResponse,
   CopyChannelParams,
@@ -210,11 +211,16 @@ export async function testChannel(
 }
 
 /**
- * Run detailed performance and tool-calling tests for one channel model.
+ * Run the selected detailed tests (performance, tool calling, multimodal input) for one channel model.
+ * `tests` omitted: the backend runs its default items.
  */
 export async function testChannelDetailed(
   id: number,
-  data: { model?: string; endpoint_type?: string },
+  data: {
+    model?: string
+    endpoint_type?: string
+    tests?: ChannelDetailedTestItem[]
+  },
   signal?: AbortSignal
 ): Promise<ChannelDetailedTestResponse> {
   const config: ExtendedApiConfig = {

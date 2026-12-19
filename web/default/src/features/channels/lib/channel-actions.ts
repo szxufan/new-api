@@ -215,7 +215,8 @@ export async function handleTestChannel(
     responseTime?: number,
     error?: string,
     errorCode?: string,
-    fingerprint?: string
+    fingerprint?: string,
+    dimension?: number
   ) => void
 ): Promise<void> {
   const payload =
@@ -238,7 +239,8 @@ export async function handleTestChannel(
         (response.time ?? 0) * 1000,
         undefined,
         undefined,
-        response.fingerprint
+        response.fingerprint,
+        response.dimension
       )
     } else {
       toast.error(response.message || i18next.t(ERROR_MESSAGES.TEST_FAILED))

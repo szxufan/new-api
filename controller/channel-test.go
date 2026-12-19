@@ -3,6 +3,7 @@ package controller
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -52,6 +53,10 @@ type testResult struct {
 	// fingerprint 为 embedding 测试结果指纹（MD5 hex），用于人工对比不同 embedding 模型/渠道是否兼容；
 	// 仅当 info.RelayMode == RelayModeEmbeddings 且指纹计算成功时填充，其它情况为空。
 	fingerprint string
+	// embeddingDimension 为 embedding 测试返回的向量维度（data 首项的元素个数；
+	// base64 响应按 OpenAI 规范解码为 float32 数组后按 4 字节/元素换算）。
+	// 仅当 info.RelayMode == RelayModeEmbeddings 且指纹计算成功时填充，未知为 0。
+	embeddingDimension int
 }
 
 type channelTestRequestBuilder func(model string, endpointType string, channel *model.Channel, isStream bool) dto.Request
@@ -675,15 +680,17 @@ func runChannelTest(channel *model.Channel, testUserID int, testModel string, en
 			newAPIError: types.NewOpenAIError(bodyErr, types.ErrorCodeBadResponseBody, http.StatusInternalServerError),
 		}
 	}
-	// Embedding 测试：对响应向量计算 MD5 指纹，用于人工对比不同 embedding 模型/渠道的兼容性。
+	// Embedding 测试：对响应向量计算 MD5 指纹与向量维度，用于人工对比不同 embedding 模型/渠道的兼容性。
 	// 指纹失败不阻断测试，仅记录日志（含 endpoint_type 与 relay_mode，便于排查自动检测路径）。
 	var fingerprint string
+	var embeddingDimension int
 	if info.RelayMode == relayconstant.RelayModeEmbeddings {
-		fp, fpErr := computeEmbeddingFingerprint(respBody)
+		fp, dim, fpErr := computeEmbeddingFingerprint(respBody)
 		if fpErr != nil {
 			common.SysError(fmt.Sprintf("channel test embedding fingerprint failed: channel_id=%d model=%s endpoint_type=%s relay_mode=%d err=%v", channel.Id, testModel, endpointType, info.RelayMode, fpErr))
 		} else {
 			fingerprint = fp
+			embeddingDimension = dim
 		}
 	}
 	info.SetEstimatePromptTokens(usage.PromptTokens)
@@ -721,10 +728,11 @@ func runChannelTest(channel *model.Channel, testUserID int, testModel string, en
 	})
 	common.SysLog(fmt.Sprintf("testing channel #%d, response: \n%s", channel.Id, string(respBody)))
 	return testResult{
-		context:     c,
-		localErr:    nil,
-		newAPIError: nil,
-		fingerprint: fingerprint,
+		context:            c,
+		localErr:           nil,
+		newAPIError:        nil,
+		fingerprint:        fingerprint,
+		embeddingDimension: embeddingDimension,
 	}
 }
 
@@ -813,7 +821,7 @@ func readTestResponseBody(body io.ReadCloser, isStream bool) ([]byte, error) {
 	return io.ReadAll(body)
 }
 
-// computeEmbeddingFingerprint 计算渠道测试 embedding 响应的 MD5 指纹。
+// computeEmbeddingFingerprint 计算渠道测试 embedding 响应的 MD5 指纹与向量维度。
 //
 // 指纹算法约定（外部按此约定可复算出相同指纹）：
 //   - 固定输入文本：渠道测试 embedding 请求使用 "hello world"（见 buildTestRequest）。
@@ -827,15 +835,20 @@ func readTestResponseBody(body io.ReadCloser, isStream bool) ([]byte, error) {
 //     每个字符串末尾追加一个 0x00 分隔符（消除 "ab"+"c" 与 "a"+"bc" 的拼接歧义），
 //     对拼接结果计算 MD5，输出 32 位 hex 字符串。
 //
+// 维度（第二个返回值）取 data 首项的向量维度：float 数组即元素个数；
+// base64 字符串按 OpenAI 规范（encoding_format=base64）为 float32 小端数组，
+// 维度 = 解码字节数 / 4。解码失败或字节数非 4 的倍数时维度返回 0（未知），
+// 指纹不受影响、仍正常返回。
+//
 // 解析优先级：先尝试 dto.EmbeddingResponse（[]float64 向量）；若 json.Unmarshal
 // 失败（常见于上游返回 base64 字符串），再 fallback 按 dto.FlexibleEmbeddingResponse
 // （Embedding any）解析，用 type switch 区分 []interface{}（复用向量路径）与 string
 // （走 base64 路径）。data 为空或均无法解析 → 返回 error。
-func computeEmbeddingFingerprint(respBody []byte) (string, error) {
+func computeEmbeddingFingerprint(respBody []byte) (string, int, error) {
 	var embeddingResp dto.EmbeddingResponse
 	if err := json.Unmarshal(respBody, &embeddingResp); err == nil {
 		if len(embeddingResp.Data) == 0 {
-			return "", errors.New("embedding response has empty data")
+			return "", 0, errors.New("embedding response has empty data")
 		}
 		buf := make([]byte, 0, len(embeddingResp.Data)*8)
 		for _, item := range embeddingResp.Data {
@@ -845,15 +858,15 @@ func computeEmbeddingFingerprint(respBody []byte) (string, error) {
 				buf = append(buf, b[:]...)
 			}
 		}
-		return common.Md5(buf), nil
+		return common.Md5(buf), len(embeddingResp.Data[0].Embedding), nil
 	}
 
 	var flexResp dto.FlexibleEmbeddingResponse
 	if err := json.Unmarshal(respBody, &flexResp); err != nil {
-		return "", fmt.Errorf("failed to unmarshal embedding response: %w", err)
+		return "", 0, fmt.Errorf("failed to unmarshal embedding response: %w", err)
 	}
 	if len(flexResp.Data) == 0 {
-		return "", errors.New("embedding response has empty data")
+		return "", 0, errors.New("embedding response has empty data")
 	}
 
 	// 探测首项类型，决定走向量路径还是字符串路径。
@@ -866,11 +879,11 @@ func computeEmbeddingFingerprint(respBody []byte) (string, error) {
 		case string:
 			hasStr = true
 		default:
-			return "", fmt.Errorf("unsupported embedding type: %T", item.Embedding)
+			return "", 0, fmt.Errorf("unsupported embedding type: %T", item.Embedding)
 		}
 	}
 	if hasFloatArr && hasStr {
-		return "", errors.New("mixed embedding types in response data")
+		return "", 0, errors.New("mixed embedding types in response data")
 	}
 
 	if hasFloatArr {
@@ -878,19 +891,23 @@ func computeEmbeddingFingerprint(respBody []byte) (string, error) {
 		for _, item := range flexResp.Data {
 			arr, ok := item.Embedding.([]interface{})
 			if !ok {
-				return "", fmt.Errorf("embedding is not []interface{}: %T", item.Embedding)
+				return "", 0, fmt.Errorf("embedding is not []interface{}: %T", item.Embedding)
 			}
 			for _, e := range arr {
 				v, ok := e.(float64)
 				if !ok {
-					return "", fmt.Errorf("embedding element is not float64: %T", e)
+					return "", 0, fmt.Errorf("embedding element is not float64: %T", e)
 				}
 				var b [8]byte
 				binary.LittleEndian.PutUint64(b[:], math.Float64bits(v))
 				buf = append(buf, b[:]...)
 			}
 		}
-		return common.Md5(buf), nil
+		dimension := 0
+		if first, ok := flexResp.Data[0].Embedding.([]interface{}); ok {
+			dimension = len(first)
+		}
+		return common.Md5(buf), dimension, nil
 	}
 
 	// base64 字符串路径：每个字符串后追加 0x00 分隔符。
@@ -898,12 +915,30 @@ func computeEmbeddingFingerprint(respBody []byte) (string, error) {
 	for _, item := range flexResp.Data {
 		s, ok := item.Embedding.(string)
 		if !ok {
-			return "", fmt.Errorf("embedding is not string: %T", item.Embedding)
+			return "", 0, fmt.Errorf("embedding is not string: %T", item.Embedding)
 		}
 		buf.WriteString(s)
 		buf.WriteByte(0x00)
 	}
-	return common.Md5(buf.Bytes()), nil
+	firstStr, _ := flexResp.Data[0].Embedding.(string)
+	return common.Md5(buf.Bytes()), base64EmbeddingDimension(firstStr), nil
+}
+
+// base64EmbeddingDimension 解码 base64 embedding 并按 float32（4 字节）换算维度。
+// 解码失败或字节数非 4 的倍数时返回 0（未知）；依次尝试标准与无填充两种字母表。
+func base64EmbeddingDimension(encoded string) int {
+	decoded, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		decoded, err = base64.RawStdEncoding.DecodeString(encoded)
+		if err != nil {
+			return 0
+		}
+	}
+	// 非 float32 数组的整数倍时无法确定维度，按未知处理
+	if len(decoded)%4 != 0 {
+		return 0
+	}
+	return len(decoded) / 4
 }
 
 func detectErrorFromTestResponseBody(respBody []byte) error {
@@ -1285,28 +1320,7 @@ func buildTestAudioTranscriptionBody(modelName string) ([]byte, string, error) {
 
 // buildTestWAV 生成 1 秒 16kHz/16bit/单声道静音 WAV，用于语音识别渠道测试
 func buildTestWAV() []byte {
-	const (
-		sampleRate    = 16000
-		numChannels   = 1
-		bitsPerSample = 16
-		durationSec   = 1
-	)
-	dataSize := sampleRate * numChannels * bitsPerSample / 8 * durationSec
-	buf := make([]byte, 44+dataSize)
-	copy(buf[0:4], "RIFF")
-	binary.LittleEndian.PutUint32(buf[4:8], uint32(36+dataSize))
-	copy(buf[8:12], "WAVE")
-	copy(buf[12:16], "fmt ")
-	binary.LittleEndian.PutUint32(buf[16:20], 16)
-	binary.LittleEndian.PutUint16(buf[20:22], 1) // PCM
-	binary.LittleEndian.PutUint16(buf[22:24], numChannels)
-	binary.LittleEndian.PutUint32(buf[24:28], sampleRate)
-	binary.LittleEndian.PutUint32(buf[28:32], sampleRate*numChannels*bitsPerSample/8)
-	binary.LittleEndian.PutUint16(buf[32:34], numChannels*bitsPerSample/8)
-	binary.LittleEndian.PutUint16(buf[34:36], bitsPerSample)
-	copy(buf[36:40], "data")
-	binary.LittleEndian.PutUint32(buf[40:44], uint32(dataSize))
-	return buf
+	return encodeTestWAV(make([]byte, detailedTestAudioSampleRate*2))
 }
 
 func TestChannel(c *gin.Context) {
@@ -1370,6 +1384,10 @@ func TestChannel(c *gin.Context) {
 	}
 	if result.fingerprint != "" {
 		successResp["fingerprint"] = result.fingerprint
+	}
+	// embedding 测试额外返回向量维度；0 表示未知（base64 无法按 float32 解码等场景）
+	if result.embeddingDimension > 0 {
+		successResp["dimension"] = result.embeddingDimension
 	}
 	c.JSON(http.StatusOK, successResp)
 }
