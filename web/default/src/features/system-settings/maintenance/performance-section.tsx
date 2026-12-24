@@ -16,10 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import * as z from 'zod'
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
+import { useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { api } from '@/lib/api'
@@ -37,6 +38,10 @@ import {
   AlertDialogTrigger,
 } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
+import {
+  ComboboxInput,
+  type ComboboxInputOption,
+} from '@/components/ui/combobox-input'
 import {
   Form,
   FormControl,
@@ -58,7 +63,13 @@ import {
 } from '@/components/ui/select'
 import { Separator } from '@/components/ui/separator'
 import { Switch } from '@/components/ui/switch'
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { StatusBadge } from '@/components/status-badge'
+import {
+  getPerfMetricsSummary,
+  purgeAllPerfMetrics,
+  purgePerfMetrics,
+} from '@/features/performance-metrics/api'
 import { SettingsSection } from '../components/settings-section'
 import { useResetForm } from '../hooks/use-reset-form'
 import { useUpdateOption } from '../hooks/use-update-option'
@@ -145,12 +156,21 @@ type PerformanceStats = {
 
 export function PerformanceSection(props: Props) {
   const { t } = useTranslation()
+  const queryClient = useQueryClient()
   const updateOption = useUpdateOption()
   const [stats, setStats] = useState<PerformanceStats | null>(null)
   const [logInfo, setLogInfo] = useState<LogInfo | null>(null)
   const [logCleanupMode, setLogCleanupMode] = useState('by_count')
   const [logCleanupValue, setLogCleanupValue] = useState(10)
   const [logCleanupLoading, setLogCleanupLoading] = useState(false)
+  const [purgeModel, setPurgeModel] = useState('')
+  const [purgeModelOptions, setPurgeModelOptions] = useState<
+    ComboboxInputOption[]
+  >([])
+  const [purgeConfirmOpen, setPurgeConfirmOpen] = useState(false)
+  const [purgeAllConfirmOpen, setPurgeAllConfirmOpen] = useState(false)
+  const [purgeLoading, setPurgeLoading] = useState(false)
+  const perfModelsRequestId = useRef(0)
 
   const form = useForm<PerfFormValues>({
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -179,10 +199,27 @@ export function PerformanceSection(props: Props) {
     }
   }, [])
 
+  const fetchPerfModels = useCallback(async (disableDuplicate = false) => {
+    const requestId = ++perfModelsRequestId.current
+    try {
+      const res = await getPerfMetricsSummary(24, { disableDuplicate })
+      if (requestId !== perfModelsRequestId.current) return
+      setPurgeModelOptions(
+        (res.data?.models ?? []).map((model) => ({
+          value: model.model_name,
+          label: model.model_name,
+        }))
+      )
+    } catch {
+      /* ignore: picker simply offers no suggestions */
+    }
+  }, [])
+
   useEffect(() => {
     fetchStats()
     fetchLogInfo()
-  }, [fetchStats, fetchLogInfo])
+    fetchPerfModels()
+  }, [fetchStats, fetchLogInfo, fetchPerfModels])
 
   const onSubmit = async (data: PerfFormValues) => {
     const entries = Object.entries(data) as [string, unknown][]
@@ -266,6 +303,41 @@ export function PerformanceSection(props: Props) {
       toast.error(t('Cleanup failed'))
     } finally {
       setLogCleanupLoading(false)
+    }
+  }
+
+  const handlePurgePerfMetrics = async (all: boolean) => {
+    const modelName = purgeModel.trim()
+    setPurgeLoading(true)
+    try {
+      const res = all
+        ? await purgeAllPerfMetrics()
+        : await purgePerfMetrics(modelName)
+      if (res.success) {
+        toast.success(
+          t('Purged aggregated rows: {{count}}', {
+            count: res.data?.deleted ?? 0,
+          })
+        )
+        setPurgeConfirmOpen(false)
+        setPurgeAllConfirmOpen(false)
+        setPurgeModelOptions((options) =>
+          all ? [] : options.filter((option) => option.value !== modelName)
+        )
+        if (!all) setPurgeModel('')
+        // Remove cached perf queries (not just invalidate: refetchOnMount is
+        // disabled app-wide, so a cache miss is required for a refetch) so
+        // the pricing page and dashboard reload fresh data on next visit.
+        queryClient.removeQueries({ queryKey: ['perf-metrics-summary'] })
+        queryClient.removeQueries({ queryKey: ['perf-metrics'] })
+        void fetchPerfModels(true)
+      } else {
+        toast.error(res.message || t('Purge failed'))
+      }
+    } catch {
+      /* HTTP errors are reported by the API interceptor */
+    } finally {
+      setPurgeLoading(false)
     }
   }
 
@@ -579,6 +651,73 @@ export function PerformanceSection(props: Props) {
           </Button>
         </form>
       </Form>
+
+      <Separator />
+
+      {/* Model Performance Statistics Purge */}
+      <div className='space-y-4'>
+        <div>
+          <h4 className='font-medium'>{t('Purge model performance data')}</h4>
+          <p className='text-muted-foreground mt-1 text-xs'>
+            {t(
+              'Delete aggregated latency and throughput statistics so the averages restart from zero, e.g. after a speed optimization. Usage logs are not affected.'
+            )}
+          </p>
+        </div>
+
+        <div className='flex flex-col gap-2 sm:flex-row sm:items-center'>
+          <ComboboxInput
+            id='purge-perf-model'
+            className='sm:w-80'
+            options={purgeModelOptions}
+            value={purgeModel}
+            onValueChange={setPurgeModel}
+            placeholder={t('Model Name')}
+            emptyText={t('No models with statistics')}
+            allowCustomValue
+          />
+          <Button
+            variant='destructive'
+            disabled={!purgeModel.trim() || purgeLoading}
+            onClick={() => setPurgeConfirmOpen(true)}
+          >
+            {t('Purge model stats')}
+          </Button>
+          <Button
+            variant='destructive'
+            disabled={purgeLoading}
+            onClick={() => setPurgeAllConfirmOpen(true)}
+          >
+            {t('Purge all stats')}
+          </Button>
+        </div>
+
+        <ConfirmDialog
+          open={purgeConfirmOpen}
+          onOpenChange={setPurgeConfirmOpen}
+          title={t('Purge performance statistics')}
+          desc={t(
+            'This permanently deletes performance statistics for model {{model}}. This cannot be undone.',
+            { model: purgeModel }
+          )}
+          confirmText={t('Purge')}
+          destructive
+          isLoading={purgeLoading}
+          handleConfirm={() => handlePurgePerfMetrics(false)}
+        />
+        <ConfirmDialog
+          open={purgeAllConfirmOpen}
+          onOpenChange={setPurgeAllConfirmOpen}
+          title={t('Purge performance statistics')}
+          desc={t(
+            'This permanently deletes ALL model performance statistics. This cannot be undone.'
+          )}
+          confirmText={t('Purge')}
+          destructive
+          isLoading={purgeLoading}
+          handleConfirm={() => handlePurgePerfMetrics(true)}
+        />
+      </div>
 
       <Separator />
 

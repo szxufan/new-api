@@ -1,6 +1,12 @@
 package perfmetrics
 
-import "sync/atomic"
+import (
+	"sync/atomic"
+
+	"github.com/QuantumNous/new-api/model"
+)
+
+type purgeToken = model.PerfMetricPurgeToken
 
 type Store interface {
 	Record(sample Sample)
@@ -76,6 +82,7 @@ type counters struct {
 }
 
 type atomicBucket struct {
+	purgeToken     purgeToken
 	requestCount   atomic.Int64
 	successCount   atomic.Int64
 	totalLatencyMs atomic.Int64

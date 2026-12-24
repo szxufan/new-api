@@ -3,6 +3,7 @@ package perfmetrics
 import (
 	"context"
 	"fmt"
+	"maps"
 	"math"
 	"sort"
 	"sync"
@@ -14,11 +15,20 @@ import (
 	"github.com/QuantumNous/new-api/setting/perf_metrics_setting"
 )
 
-var hotBuckets sync.Map
+var (
+	hotBuckets      sync.Map
+	hotBucketsMu    sync.RWMutex
+	flushMu         sync.Mutex
+	recordPurgeMu   sync.RWMutex
+	purgeTokenCache sync.Map // model name -> purgeToken
+)
 
 // seriesSchema is a stable client cache/schema marker. Do not change it when
 // hiding fields or making response-only privacy hardening changes.
-const seriesSchema = "dbcd0a3c01b55203"
+const (
+	seriesSchema              = "dbcd0a3c01b55203"
+	maxPurgeTokenQueryRetries = 3
+)
 
 func Init() {
 	go flushLoop()
@@ -54,6 +64,103 @@ func RecordRelaySample(info *relaycommon.RelayInfo, success bool, outputTokens i
 	})
 }
 
+func purgeTokenForModel(snapshot model.PerfMetricPurgeSnapshot, modelName string) purgeToken {
+	return purgeToken{Global: snapshot.Global, Model: snapshot.Models[modelName]}
+}
+
+func maxPurgeToken(a, b purgeToken) purgeToken {
+	if b.Global > a.Global {
+		a.Global = b.Global
+	}
+	if b.Model > a.Model {
+		a.Model = b.Model
+	}
+	return a
+}
+
+func stalePurgeToken(bucketToken, current purgeToken) bool {
+	return bucketToken.Global < current.Global || bucketToken.Model < current.Model
+}
+
+func removeStaleHotBuckets(modelName string, snapshot model.PerfMetricPurgeSnapshot) {
+	hotBucketsMu.Lock()
+	defer hotBucketsMu.Unlock()
+	hotBuckets.Range(func(key, value any) bool {
+		k := key.(bucketKey)
+		if modelName != "" && k.model != modelName {
+			return true
+		}
+		bucket := value.(*atomicBucket)
+		if stalePurgeToken(bucket.purgeToken, purgeTokenForModel(snapshot, k.model)) {
+			hotBuckets.Delete(key)
+		}
+		return true
+	})
+}
+
+// notePurgeToken records a freshly observed purge token (from a database
+// read or a local purge) and drops hot buckets whose tokens it supersedes.
+// When force is set the observation is always merged and stale buckets are
+// removed even if the token is unchanged; otherwise a newer cached token wins.
+// The effective merged token is returned so callers cannot insert older data.
+func notePurgeToken(modelName string, token purgeToken, force bool) purgeToken {
+	if cached, ok := purgeTokenCache.Load(modelName); ok {
+		cachedToken := cached.(purgeToken)
+		merged := maxPurgeToken(cachedToken, token)
+		if merged != token && !force {
+			token = cachedToken
+		} else {
+			token = merged
+		}
+	}
+	snapshot := model.PerfMetricPurgeSnapshot{
+		Global: token.Global,
+		Models: map[string]uint64{modelName: token.Model},
+	}
+	removeStaleHotBuckets(modelName, snapshot)
+	purgeTokenCache.Store(modelName, token)
+	return token
+}
+
+func notePurgeSnapshot(snapshot model.PerfMetricPurgeSnapshot) {
+	removeStaleHotBuckets("", snapshot)
+	purgeTokenCache.Range(func(key, value any) bool {
+		modelName := key.(string)
+		token := maxPurgeToken(value.(purgeToken), purgeTokenForModel(snapshot, modelName))
+		purgeTokenCache.Store(modelName, token)
+		return true
+	})
+}
+
+func addHotBucketSample(key bucketKey, token purgeToken, sample Sample) {
+	hotBucketsMu.RLock()
+	actual, _ := hotBuckets.LoadOrStore(key, &atomicBucket{purgeToken: token})
+	bucket := actual.(*atomicBucket)
+	if bucket.purgeToken == token {
+		bucket.add(sample)
+		hotBucketsMu.RUnlock()
+		return
+	}
+	hotBucketsMu.RUnlock()
+
+	hotBucketsMu.Lock()
+	defer hotBucketsMu.Unlock()
+	actual, _ = hotBuckets.LoadOrStore(key, &atomicBucket{purgeToken: token})
+	bucket = actual.(*atomicBucket)
+	if bucket.purgeToken != token {
+		// Replace only a strictly older bucket. If the existing bucket is
+		// newer, this sample belongs to an older purge generation and must
+		// not be mixed into post-purge statistics.
+		if stalePurgeToken(bucket.purgeToken, token) && !stalePurgeToken(token, bucket.purgeToken) {
+			bucket = &atomicBucket{purgeToken: token}
+			hotBuckets.Store(key, bucket)
+		} else {
+			return
+		}
+	}
+	bucket.add(sample)
+}
+
 func Record(sample Sample) {
 	setting := perf_metrics_setting.GetSetting()
 	if !setting.Enabled || sample.Model == "" {
@@ -66,13 +173,25 @@ func Record(sample Sample) {
 		sample.LatencyMs = 0
 	}
 
+	recordPurgeMu.RLock()
+	token := purgeToken{}
+	if cached, ok := purgeTokenCache.Load(sample.Model); ok {
+		token = cached.(purgeToken)
+	}
+	if current, err := model.GetPerfMetricPurgeToken(sample.Model); err == nil {
+		token = current
+		if cached, ok := purgeTokenCache.Load(sample.Model); !ok || cached.(purgeToken) != current {
+			token = notePurgeToken(sample.Model, current, false)
+		}
+	}
+
 	key := bucketKey{
 		model:    sample.Model,
 		group:    sample.Group,
 		bucketTs: bucketStart(time.Now().Unix()),
 	}
-	actual, _ := hotBuckets.LoadOrStore(key, &atomicBucket{})
-	actual.(*atomicBucket).add(sample)
+	addHotBucketSample(key, token, sample)
+	recordPurgeMu.RUnlock()
 	recordRedis(key, sample)
 }
 
@@ -86,11 +205,33 @@ func Query(params QueryParams) (QueryResult, error) {
 	endTs := time.Now().Unix()
 	startTs := endTs - int64(params.Hours)*3600
 
-	merged := map[bucketKey]counters{}
-	rows, err := model.GetPerfMetrics(params.Model, params.Group, startTs, endTs)
-	if err != nil {
-		return QueryResult{}, err
+	var rows []model.PerfMetric
+	var queryToken purgeToken
+	for attempt := 0; ; attempt++ {
+		before, err := model.GetPerfMetricPurgeToken(params.Model)
+		if err != nil {
+			return QueryResult{}, err
+		}
+		rows, err = model.GetPerfMetrics(params.Model, params.Group, startTs, endTs)
+		if err != nil {
+			return QueryResult{}, err
+		}
+		after, err := model.GetPerfMetricPurgeToken(params.Model)
+		if err != nil {
+			return QueryResult{}, err
+		}
+		if before != after {
+			if attempt >= maxPurgeTokenQueryRetries-1 {
+				return QueryResult{}, fmt.Errorf("performance metrics purge generation changed repeatedly; please retry")
+			}
+			continue
+		}
+		queryToken = after
+		notePurgeToken(params.Model, after, true)
+		break
 	}
+
+	merged := map[bucketKey]counters{}
 	for _, row := range rows {
 		mergeCounters(merged, bucketKey{
 			model:    row.ModelName,
@@ -107,6 +248,8 @@ func Query(params QueryParams) (QueryResult, error) {
 		})
 	}
 
+	hotBucketsMu.RLock()
+	defer hotBucketsMu.RUnlock()
 	hotBuckets.Range(func(key, value any) bool {
 		k := key.(bucketKey)
 		if k.model != params.Model || k.bucketTs < startTs || k.bucketTs > endTs {
@@ -115,7 +258,11 @@ func Query(params QueryParams) (QueryResult, error) {
 		if params.Group != "" && k.group != params.Group {
 			return true
 		}
-		mergeCounters(merged, k, value.(*atomicBucket).snapshot())
+		bucket := value.(*atomicBucket)
+		if stalePurgeToken(bucket.purgeToken, queryToken) {
+			return true
+		}
+		mergeCounters(merged, k, bucket.snapshot())
 		return true
 	})
 
@@ -133,9 +280,30 @@ func QuerySummaryAll(hours int, groups []string) (SummaryAllResult, error) {
 	startTs := endTs - int64(hours)*3600
 	allowedGroups := allowedGroupSet(groups)
 
-	rows, err := model.GetPerfMetricsSummaryAll(startTs, endTs, groups)
-	if err != nil {
-		return SummaryAllResult{}, err
+	var rows []model.PerfMetricSummary
+	var querySnapshot model.PerfMetricPurgeSnapshot
+	for attempt := 0; ; attempt++ {
+		before, err := model.GetPerfMetricPurgeSnapshot()
+		if err != nil {
+			return SummaryAllResult{}, err
+		}
+		rows, err = model.GetPerfMetricsSummaryAll(startTs, endTs, groups)
+		if err != nil {
+			return SummaryAllResult{}, err
+		}
+		after, err := model.GetPerfMetricPurgeSnapshot()
+		if err != nil {
+			return SummaryAllResult{}, err
+		}
+		if before.Global != after.Global || !maps.Equal(before.Models, after.Models) {
+			if attempt >= maxPurgeTokenQueryRetries-1 {
+				return SummaryAllResult{}, fmt.Errorf("performance metrics purge generation changed repeatedly; please retry")
+			}
+			continue
+		}
+		querySnapshot = after
+		notePurgeSnapshot(after)
+		break
 	}
 
 	totals := map[string]counters{}
@@ -149,6 +317,8 @@ func QuerySummaryAll(hours int, groups []string) (SummaryAllResult, error) {
 		}
 	}
 
+	hotBucketsMu.RLock()
+	defer hotBucketsMu.RUnlock()
 	hotBuckets.Range(func(key, value any) bool {
 		k := key.(bucketKey)
 		if k.bucketTs < startTs || k.bucketTs > endTs {
@@ -159,7 +329,11 @@ func QuerySummaryAll(hours int, groups []string) (SummaryAllResult, error) {
 				return true
 			}
 		}
-		snap := value.(*atomicBucket).snapshot()
+		bucket := value.(*atomicBucket)
+		if stalePurgeToken(bucket.purgeToken, purgeTokenForModel(querySnapshot, k.model)) {
+			return true
+		}
+		snap := bucket.snapshot()
 		if snap.requestCount == 0 {
 			return true
 		}
@@ -208,6 +382,44 @@ func allowedGroupSet(groups []string) map[string]struct{} {
 		allowed[group] = struct{}{}
 	}
 	return allowed
+}
+
+// PurgeMetrics clears persisted perf metric rows and the matching in-memory
+// hot buckets for the given model (or every model when all is true), so
+// rolling averages restart from zero. Returns the number of deleted DB rows.
+//
+// Redis bucket hashes are intentionally left alone: queries never read them
+// and the keys expire within an hour. The shared database purge token makes
+// stale hot buckets on every other node ineligible for queries and flushes.
+func PurgeMetrics(modelName string, all bool) (int64, error) {
+	flushMu.Lock()
+	defer flushMu.Unlock()
+	recordPurgeMu.Lock()
+	defer recordPurgeMu.Unlock()
+	hotBucketsMu.Lock()
+	defer hotBucketsMu.Unlock()
+
+	deleted, token, err := model.PurgePerfMetrics(modelName, all)
+	if err != nil {
+		return 0, err
+	}
+	if all {
+		purgeTokenCache.Range(func(key, _ any) bool {
+			purgeTokenCache.Delete(key)
+			return true
+		})
+	} else {
+		purgeTokenCache.Store(modelName, token)
+	}
+
+	hotBuckets.Range(func(key, _ any) bool {
+		k := key.(bucketKey)
+		if all || k.model == modelName {
+			hotBuckets.Delete(key)
+		}
+		return true
+	})
+	return deleted, nil
 }
 
 func bucketStart(ts int64) int64 {

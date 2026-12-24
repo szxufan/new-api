@@ -5120,6 +5120,17 @@
     "Zero retention": "Zero retention",
     "Zhipu": "Zhipu",
     "Zhipu V4": "Zhipu V4",
-    "Zoom": "Zoom"
+    "Zoom": "Zoom",
+    "Delete aggregated latency and throughput statistics so the averages restart from zero, e.g. after a speed optimization. Usage logs are not affected.": "Delete aggregated latency and throughput statistics so the averages restart from zero, e.g. after a speed optimization. Usage logs are not affected.",
+    "No models with statistics": "No models with statistics",
+    "Purge": "Purge",
+    "Purge all stats": "Purge all stats",
+    "Purge failed": "Purge failed",
+    "Purge model performance data": "Purge model performance data",
+    "Purge model stats": "Purge model stats",
+    "Purge performance statistics": "Purge performance statistics",
+    "Purged aggregated rows: {{count}}": "Purged aggregated rows: {{count}}",
+    "This permanently deletes ALL model performance statistics. This cannot be undone.": "This permanently deletes ALL model performance statistics. This cannot be undone.",
+    "This permanently deletes performance statistics for model {{model}}. This cannot be undone.": "This permanently deletes performance statistics for model {{model}}. This cannot be undone."
   }
 }

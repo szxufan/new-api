@@ -5120,6 +5120,17 @@
     "Zero retention": "零数据保留",
     "Zhipu": "智谱",
     "Zhipu V4": "智谱 V4",
-    "Zoom": "缩放"
+    "Zoom": "缩放",
+    "Delete aggregated latency and throughput statistics so the averages restart from zero, e.g. after a speed optimization. Usage logs are not affected.": "删除汇总的延迟与吞吐统计数据，使平均值从零重新累计（例如速度优化后）。不影响使用日志。",
+    "No models with statistics": "暂无统计数据模型",
+    "Purge": "清除",
+    "Purge all stats": "清空全部统计",
+    "Purge failed": "清除失败",
+    "Purge model performance data": "清除模型性能数据",
+    "Purge model stats": "清除该模型统计",
+    "Purge performance statistics": "清除性能统计",
+    "Purged aggregated rows: {{count}}": "已清除 {{count}} 条聚合记录",
+    "This permanently deletes ALL model performance statistics. This cannot be undone.": "将永久删除全部模型的性能统计数据，此操作不可恢复。",
+    "This permanently deletes performance statistics for model {{model}}. This cannot be undone.": "将永久删除模型 {{model}} 的性能统计数据，此操作不可恢复。"
   }
 }

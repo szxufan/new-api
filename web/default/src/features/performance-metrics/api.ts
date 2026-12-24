@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import type { AxiosRequestConfig } from 'axios'
 import { api } from '@/lib/api'
 import type {
   ActiveRequestData,
@@ -23,10 +24,17 @@ import type {
   PerfSummaryAllData,
 } from './types'
 
+interface PerfMetricsApiConfig extends AxiosRequestConfig {
+  disableDuplicate?: boolean
+  skipBusinessError?: boolean
+}
+
 export async function getPerfMetricsSummary(
-  hours = 24
+  hours = 24,
+  config: PerfMetricsApiConfig = {}
 ): Promise<PerfSummaryAllData> {
   const res = await api.get<PerfSummaryAllData>('/api/perf-metrics/summary', {
+    ...config,
     params: { hours },
   })
   return res.data
@@ -47,5 +55,29 @@ export async function getPerfMetrics(
 
 export async function getActiveRequests(): Promise<ActiveRequestData> {
   const res = await api.get<ActiveRequestData>('/api/perf-metrics/active')
+  return res.data
+}
+
+export interface PerfMetricsPurgeData {
+  success: boolean
+  message?: string
+  data?: { deleted: number }
+}
+
+export async function purgePerfMetrics(
+  modelName: string
+): Promise<PerfMetricsPurgeData> {
+  const res = await api.delete<PerfMetricsPurgeData>('/api/perf-metrics', {
+    params: { model: modelName },
+    skipBusinessError: true,
+  } as PerfMetricsApiConfig)
+  return res.data
+}
+
+export async function purgeAllPerfMetrics(): Promise<PerfMetricsPurgeData> {
+  const res = await api.delete<PerfMetricsPurgeData>('/api/perf-metrics', {
+    params: { all: 'true' },
+    skipBusinessError: true,
+  } as PerfMetricsApiConfig)
   return res.data
 }

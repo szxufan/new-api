@@ -5120,6 +5120,17 @@
     "Zero retention": "Без хранения данных",
     "Zhipu": "Zhipu",
     "Zhipu V4": "Zhipu V4",
-    "Zoom": "Zoom"
+    "Zoom": "Zoom",
+    "Delete aggregated latency and throughput statistics so the averages restart from zero, e.g. after a speed optimization. Usage logs are not affected.": "Удаляет агрегированную статистику задержек и пропускной способности, чтобы средние значения рассчитывались заново — например, после оптимизации скорости. Журналы использования не затрагиваются.",
+    "No models with statistics": "Нет моделей со статистикой",
+    "Purge": "Очистить",
+    "Purge all stats": "Очистить всю статистику",
+    "Purge failed": "Не удалось очистить",
+    "Purge model performance data": "Очистка данных о производительности моделей",
+    "Purge model stats": "Очистить статистику модели",
+    "Purge performance statistics": "Очистка статистики производительности",
+    "Purged aggregated rows: {{count}}": "Очищено агрегированных записей: {{count}}",
+    "This permanently deletes ALL model performance statistics. This cannot be undone.": "Будет безвозвратно удалена ВСЯ статистика производительности моделей. Отменить это действие нельзя.",
+    "This permanently deletes performance statistics for model {{model}}. This cannot be undone.": "Будет безвозвратно удалена статистика производительности модели {{model}}. Отменить это действие нельзя."
   }
 }

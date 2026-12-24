@@ -24,6 +24,11 @@ func flushLoop() {
 }
 
 func flushCompletedBuckets() {
+	flushMu.Lock()
+	defer flushMu.Unlock()
+	hotBucketsMu.RLock()
+	defer hotBucketsMu.RUnlock()
+
 	currentBucket := bucketStart(time.Now().Unix())
 	hotBuckets.Range(func(key, value any) bool {
 		k := key.(bucketKey)
@@ -38,7 +43,7 @@ func flushCompletedBuckets() {
 			return true
 		}
 
-		err := model.UpsertPerfMetric(&model.PerfMetric{
+		current, err := model.UpsertPerfMetricIfCurrent(&model.PerfMetric{
 			ModelName:      k.model,
 			Group:          k.group,
 			BucketTs:       k.bucketTs,
@@ -49,7 +54,11 @@ func flushCompletedBuckets() {
 			TtftCount:      drained.ttftCount,
 			OutputTokens:   drained.outputTokens,
 			GenerationMs:   drained.generationMs,
-		})
+		}, bucket.purgeToken)
+		if err == nil && !current {
+			hotBuckets.Delete(key)
+			return true
+		}
 		if err != nil {
 			bucket.addCounters(drained)
 			common.SysError(fmt.Sprintf("failed to flush perf metric bucket model=%s group=%s bucket=%d: %s", k.model, k.group, k.bucketTs, err.Error()))

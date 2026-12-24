@@ -89,3 +89,30 @@ func GetActiveRequests(c *gin.Context) {
 		"data":    stats,
 	})
 }
+
+// PurgePerfMetrics 清除指定模型（或全部模型）的性能统计数据（管理员）
+func PurgePerfMetrics(c *gin.Context) {
+	all := c.Query("all") == "true"
+	modelName := c.Query("model")
+	if !all && modelName == "" {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"success": false,
+			"message": "model is required",
+		})
+		return
+	}
+
+	deleted, err := perfmetrics.PurgeMetrics(modelName, all)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"success": false,
+			"message": err.Error(),
+		})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"data":    gin.H{"deleted": deleted},
+	})
+}

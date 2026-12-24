@@ -5120,6 +5120,17 @@
     "Zero retention": "データ保持なし",
     "Zhipu": "Zhipu",
     "Zhipu V4": "Zhipu V 4",
-    "Zoom": "ズーム"
+    "Zoom": "ズーム",
+    "Delete aggregated latency and throughput statistics so the averages restart from zero, e.g. after a speed optimization. Usage logs are not affected.": "集計されたレイテンシとスループットの統計を削除し、平均をゼロから再計算します（例：速度最適化後）。使用ログには影響しません。",
+    "No models with statistics": "統計のあるモデルはありません",
+    "Purge": "消去",
+    "Purge all stats": "すべての統計を消去",
+    "Purge failed": "消去に失敗しました",
+    "Purge model performance data": "モデルパフォーマンスデータの消去",
+    "Purge model stats": "このモデルの統計を消去",
+    "Purge performance statistics": "パフォーマンス統計の消去",
+    "Purged aggregated rows: {{count}}": "{{count}} 件の集計行を消去しました",
+    "This permanently deletes ALL model performance statistics. This cannot be undone.": "すべてのモデルのパフォーマンス統計を完全に削除します。この操作は元に戻せません。",
+    "This permanently deletes performance statistics for model {{model}}. This cannot be undone.": "モデル {{model}} のパフォーマンス統計を完全に削除します。この操作は元に戻せません。"
   }
 }

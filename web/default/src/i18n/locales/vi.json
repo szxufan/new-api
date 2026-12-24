@@ -5120,6 +5120,17 @@
     "Zero retention": "Không lưu dữ liệu",
     "Zhipu": "Zhipu",
     "Zhipu V4": "Zhipu V4",
-    "Zoom": "Zoom"
+    "Zoom": "Zoom",
+    "Delete aggregated latency and throughput statistics so the averages restart from zero, e.g. after a speed optimization. Usage logs are not affected.": "Xóa thống kê độ trễ và thông lượng đã tổng hợp để giá trị trung bình tính lại từ số 0, ví dụ sau khi tối ưu tốc độ. Nhật ký sử dụng không bị ảnh hưởng.",
+    "No models with statistics": "Không có mô hình nào có thống kê",
+    "Purge": "Xóa",
+    "Purge all stats": "Xóa toàn bộ thống kê",
+    "Purge failed": "Xóa thất bại",
+    "Purge model performance data": "Xóa dữ liệu hiệu năng mô hình",
+    "Purge model stats": "Xóa thống kê mô hình này",
+    "Purge performance statistics": "Xóa thống kê hiệu năng",
+    "Purged aggregated rows: {{count}}": "Đã xóa {{count}} bản ghi tổng hợp",
+    "This permanently deletes ALL model performance statistics. This cannot be undone.": "Thao tác này sẽ xóa vĩnh viễn TOÀN BỘ thống kê hiệu năng mô hình. Không thể hoàn tác.",
+    "This permanently deletes performance statistics for model {{model}}. This cannot be undone.": "Thao tác này sẽ xóa vĩnh viễn thống kê hiệu năng của mô hình {{model}}. Không thể hoàn tác."
   }
 }
