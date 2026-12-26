@@ -25,6 +25,7 @@ import type {
   ChannelQuotaDataItem,
   ProcessedChartData,
   ProcessedUserChartData,
+  ProcessedChannelModelChartData,
 } from '@/features/dashboard/types'
 import { SERIES_LEGEND_ID } from './legend-selection'
 
@@ -1322,15 +1323,29 @@ export function processUserChartData(
   }
 }
 
-export function processUserModelChartData(
-  userModelData: QuotaDataItem[],
-  t?: TFunction,
-  limit = 10,
-  themeKey?: string
-): Pick<
-  ProcessedUserChartData,
-  'spec_user_model_quota_rank' | 'spec_user_model_count_rank'
-> {
+/**
+ * 「分类 × 模型」堆叠排行图构建器：Y 轴为分类（用户/渠道），系列为模型。
+ * 用户看板（用户模型消耗/调用次数排行）与渠道看板（渠道模型消耗/调用次数排行）共用，
+ * 仅分类取值器、datum 字段名与标题文案不同。
+ */
+interface CategoryModelRankOptions {
+  // 从数据行取分类名（用户名 / 渠道名）
+  getCategory: (item: QuotaDataItem) => string
+  // datum 中分类字段名（同时作为 yField）
+  categoryField: string
+  quotaTitleKey: string
+  countTitleKey: string
+  quotaDataId: string
+  countDataId: string
+}
+
+function buildCategoryModelRankSpecs(
+  data: QuotaDataItem[],
+  t: TFunction | undefined,
+  limit: number,
+  themeKey: string | undefined,
+  options: CategoryModelRankOptions
+) {
   const tt: TFunction = t ?? ((x) => x)
   const themeModelColors = getThemeChartColors(themeKey)
   const modelColorRange =
@@ -1340,66 +1355,67 @@ export function processUserModelChartData(
   const formatInt = (value: number) =>
     Intl.NumberFormat(undefined, { maximumFractionDigits: 0 }).format(value)
 
-  const emptyResult: Pick<
-    ProcessedUserChartData,
-    'spec_user_model_quota_rank' | 'spec_user_model_count_rank'
-  > = {
-    spec_user_model_quota_rank: {
+  const categoryField = options.categoryField
+
+  const emptyResult = {
+    quotaSpec: {
       type: 'bar',
-      data: [{ id: 'userModelQuotaData', values: [] }],
+      data: [{ id: options.quotaDataId, values: [] }],
       xField: 'Quota',
-      yField: 'User',
+      yField: categoryField,
       seriesField: 'Model',
       direction: 'horizontal',
       stack: true,
       title: {
         visible: true,
-        text: tt('User Model Consumption Ranking'),
+        text: tt(options.quotaTitleKey),
         subtext: tt('No data available'),
       },
       legends: makeSeriesLegend('top'),
       label: { visible: false },
       background: { fill: 'transparent' },
     },
-    spec_user_model_count_rank: {
+    countSpec: {
       type: 'bar',
-      data: [{ id: 'userModelCountData', values: [] }],
+      data: [{ id: options.countDataId, values: [] }],
       xField: 'Count',
-      yField: 'User',
+      yField: categoryField,
       seriesField: 'Model',
       direction: 'horizontal',
       stack: true,
       title: {
         visible: true,
-        text: tt('User Model Call Count Ranking'),
+        text: tt(options.countTitleKey),
         subtext: tt('No data available'),
       },
       legends: makeSeriesLegend('top'),
       label: { visible: false },
       background: { fill: 'transparent' },
     },
+    quotaRows: [] as Array<Record<string, string | number>>,
+    countRows: [] as Array<Record<string, string | number>>,
   }
 
-  if (!userModelData || userModelData.length === 0) return emptyResult
+  if (!data || data.length === 0) return emptyResult
 
-  const userQuotaMap = new Map<string, number>()
-  userModelData.forEach((item) => {
-    const username = item.username || 'unknown'
-    userQuotaMap.set(
-      username,
-      (userQuotaMap.get(username) || 0) + (Number(item.quota) || 0)
+  const categoryQuotaMap = new Map<string, number>()
+  data.forEach((item) => {
+    const category = options.getCategory(item)
+    categoryQuotaMap.set(
+      category,
+      (categoryQuotaMap.get(category) || 0) + (Number(item.quota) || 0)
     )
   })
 
-  const topUsers = Array.from(userQuotaMap.entries())
+  const topCategories = Array.from(categoryQuotaMap.entries())
     .sort((a, b) => b[1] - a[1])
     .slice(0, limit)
-    .map(([u]) => u)
-  const topUserSet = new Set(topUsers)
+    .map(([c]) => c)
+  const topCategorySet = new Set(topCategories)
 
   const allModels = new Set<string>()
-  userModelData.forEach((item) => {
-    if (topUserSet.has(item.username || 'unknown')) {
+  data.forEach((item) => {
+    if (topCategorySet.has(options.getCategory(item))) {
       allModels.add(item.model_name || 'Unknown')
     }
   })
@@ -1412,13 +1428,13 @@ export function processUserModelChartData(
     {}
   )
 
-  const quotaRows: Array<{ User: string; Model: string; Quota: number }> = []
-  const countRows: Array<{ User: string; Model: string; Count: number }> = []
+  const quotaRows: Array<Record<string, string | number>> = []
+  const countRows: Array<Record<string, string | number>> = []
 
-  topUsers.forEach((user) => {
+  topCategories.forEach((category) => {
     const modelData = new Map<string, { quota: number; count: number }>()
-    userModelData.forEach((item) => {
-      if ((item.username || 'unknown') !== user) return
+    data.forEach((item) => {
+      if (options.getCategory(item) !== category) return
       const model = item.model_name || 'Unknown'
       const prev = modelData.get(model) || { quota: 0, count: 0 }
       modelData.set(model, {
@@ -1428,21 +1444,29 @@ export function processUserModelChartData(
     })
     modelList.forEach((model) => {
       const d = modelData.get(model)
-      quotaRows.push({ User: user, Model: model, Quota: d?.quota || 0 })
-      countRows.push({ User: user, Model: model, Count: d?.count || 0 })
+      quotaRows.push({
+        [categoryField]: category,
+        Model: model,
+        Quota: d?.quota || 0,
+      })
+      countRows.push({
+        [categoryField]: category,
+        Model: model,
+        Count: d?.count || 0,
+      })
     })
   })
 
   return {
-    spec_user_model_quota_rank: {
+    quotaSpec: {
       type: 'bar',
-      data: [{ id: 'userModelQuotaData', values: quotaRows }],
+      data: [{ id: options.quotaDataId, values: quotaRows }],
       xField: 'Quota',
-      yField: 'User',
+      yField: categoryField,
       seriesField: 'Model',
       direction: 'horizontal',
       stack: true,
-      title: { visible: true, text: tt('User Model Consumption Ranking') },
+      title: { visible: true, text: tt(options.quotaTitleKey) },
       legends: makeSeriesLegend('top'),
       label: { visible: false },
       color: { specified: modelColorMap },
@@ -1462,7 +1486,7 @@ export function processUserModelChartData(
           },
           content: [
             {
-              key: (datum: Record<string, unknown>) => datum?.User,
+              key: (datum: Record<string, unknown>) => datum?.[categoryField],
               value: (datum: Record<string, unknown>) =>
                 formatQuotaVal(Number(datum?.Quota) || 0),
             },
@@ -1502,15 +1526,15 @@ export function processUserModelChartData(
       background: { fill: 'transparent' },
       animation: true,
     },
-    spec_user_model_count_rank: {
+    countSpec: {
       type: 'bar',
-      data: [{ id: 'userModelCountData', values: countRows }],
+      data: [{ id: options.countDataId, values: countRows }],
       xField: 'Count',
-      yField: 'User',
+      yField: categoryField,
       seriesField: 'Model',
       direction: 'horizontal',
       stack: true,
-      title: { visible: true, text: tt('User Model Call Count Ranking') },
+      title: { visible: true, text: tt(options.countTitleKey) },
       legends: makeSeriesLegend('top'),
       label: { visible: false },
       color: { specified: modelColorMap },
@@ -1530,7 +1554,7 @@ export function processUserModelChartData(
           },
           content: [
             {
-              key: (datum: Record<string, unknown>) => datum?.User,
+              key: (datum: Record<string, unknown>) => datum?.[categoryField],
               value: (datum: Record<string, unknown>) =>
                 formatInt(Number(datum?.Count) || 0),
             },
@@ -1570,5 +1594,69 @@ export function processUserModelChartData(
       background: { fill: 'transparent' },
       animation: true,
     },
+    quotaRows,
+    countRows,
+  }
+}
+
+export function processUserModelChartData(
+  userModelData: QuotaDataItem[],
+  t?: TFunction,
+  limit = 10,
+  themeKey?: string
+): Pick<
+  ProcessedUserChartData,
+  'spec_user_model_quota_rank' | 'spec_user_model_count_rank'
+> {
+  const { quotaSpec, countSpec } = buildCategoryModelRankSpecs(
+    userModelData,
+    t,
+    limit,
+    themeKey,
+    {
+      getCategory: (item) => item.username || 'unknown',
+      categoryField: 'User',
+      quotaTitleKey: 'User Model Consumption Ranking',
+      countTitleKey: 'User Model Call Count Ranking',
+      quotaDataId: 'userModelQuotaData',
+      countDataId: 'userModelCountData',
+    }
+  )
+  return {
+    spec_user_model_quota_rank: quotaSpec,
+    spec_user_model_count_rank: countSpec,
+  }
+}
+
+/**
+ * 渠道模型排行（渠道调用分析看板）：Y 轴 Top N 渠道、系列为模型，
+ * 与用户看板的用户模型排行对称，仅分类维度换为渠道。
+ */
+export function processChannelModelChartData(
+  channelModelData: QuotaDataItem[],
+  t?: TFunction,
+  limit = 10,
+  themeKey?: string
+): Pick<
+  ProcessedChannelModelChartData,
+  'spec_channel_model_quota_rank' | 'spec_channel_model_count_rank'
+> {
+  const { quotaSpec, countSpec } = buildCategoryModelRankSpecs(
+    channelModelData,
+    t,
+    limit,
+    themeKey,
+    {
+      getCategory: getChannelSeriesName,
+      categoryField: 'Channel',
+      quotaTitleKey: 'Channel Model Consumption Ranking',
+      countTitleKey: 'Channel Model Call Count Ranking',
+      quotaDataId: 'channelModelQuotaData',
+      countDataId: 'channelModelCountData',
+    }
+  )
+  return {
+    spec_channel_model_quota_rank: quotaSpec,
+    spec_channel_model_count_rank: countSpec,
   }
 }

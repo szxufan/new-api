@@ -35,6 +35,7 @@ import {
   formatLatency,
   formatThroughput,
   formatUptimePct,
+  formatWindow,
 } from '@/features/performance-metrics/lib/format'
 import type { PerformanceGroup } from '@/features/performance-metrics/types'
 import { type UptimeDayPoint } from '../lib/mock-stats'
@@ -81,6 +82,7 @@ type PerformanceRow = {
   avg_latency_ms: number
   success_rate: number
   avg_tps: number
+  window_seconds?: number
 }
 
 function toLatencySeries(groups: PerformanceGroup[]) {
@@ -173,6 +175,7 @@ export function ModelDetailsPerformance(props: { model: PricingModel }) {
         avg_latency_ms: group.avg_latency_ms,
         success_rate: group.success_rate,
         avg_tps: group.avg_tps,
+        window_seconds: group.window_seconds,
       })),
     [groups]
   )
@@ -202,6 +205,15 @@ export function ModelDetailsPerformance(props: { model: PricingModel }) {
       ? tpsValues.reduce((sum, value) => sum + value, 0) / tpsValues.length
       : 0
   const avgLatency = average(performances, 'avg_latency_ms')
+  // Averages above follow each group's dynamic window; show what they cover.
+  const maxWindowSeconds = performances.reduce(
+    (max, perf) => Math.max(max, perf.window_seconds ?? 0),
+    0
+  )
+  const windowLabel = formatWindow(maxWindowSeconds, t)
+  const windowHint = windowLabel
+    ? t('Per-group windows up to {{window}}', { window: windowLabel })
+    : ''
   const successRates = performances
     .map((perf) => perf.success_rate)
     .filter((value) => Number.isFinite(value))
@@ -228,12 +240,13 @@ export function ModelDetailsPerformance(props: { model: PricingModel }) {
           icon={Timer}
           label='TPS'
           value={formatThroughput(avgTps)}
-          hint={t('Sustained tokens per second')}
+          hint={windowHint || t('Sustained tokens per second')}
         />
         <StatCard
           icon={Timer}
           label={t('Average latency')}
           value={formatLatency(avgLatency)}
+          hint={windowHint || undefined}
         />
         <StatCard
           icon={HeartPulse}

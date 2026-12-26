@@ -325,6 +325,7 @@ func SetApiRouter(router *gin.Engine) {
 		dataRoute.GET("/users", middleware.AdminAuth(), controller.GetQuotaDatesByUser)
 		dataRoute.GET("/users/models", middleware.AdminAuth(), controller.GetQuotaDatesByUserAndModel)
 		dataRoute.GET("/channels", middleware.AdminAuth(), controller.GetQuotaDatesByChannel)
+		dataRoute.GET("/channels/models", middleware.AdminAuth(), controller.GetQuotaDatesByChannelAndModel)
 		dataRoute.GET("/rebuild/preview", middleware.AdminAuth(), controller.GetQuotaDataRebuildPreview)
 		dataRoute.POST("/rebuild", middleware.AdminAuth(), controller.RebuildQuotaData)
 		dataRoute.GET("/self", middleware.UserAuth(), controller.GetUserQuotaDates)

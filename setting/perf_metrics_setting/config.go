@@ -7,6 +7,7 @@ type PerfMetricsSetting struct {
 	FlushInterval int    `json:"flush_interval"`
 	BucketTime    string `json:"bucket_time"`
 	RetentionDays int    `json:"retention_days"`
+	MinSamples    int    `json:"min_samples"`
 }
 
 var perfMetricsSetting = PerfMetricsSetting{
@@ -14,6 +15,7 @@ var perfMetricsSetting = PerfMetricsSetting{
 	FlushInterval: 5,
 	BucketTime:    "hour",
 	RetentionDays: 0,
+	MinSamples:    100,
 }
 
 func init() {
@@ -42,4 +44,11 @@ func GetFlushIntervalMinutes() int {
 		return 1
 	}
 	return perfMetricsSetting.FlushInterval
+}
+
+// GetMinSamples returns the dynamic-window minimum sample count. Averages
+// walk buckets newest-first until this many requests are covered. Zero or
+// negative disables the dynamic window (the full time window is aggregated).
+func GetMinSamples() int {
+	return perfMetricsSetting.MinSamples
 }

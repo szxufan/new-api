@@ -22,12 +22,14 @@ import { cn } from '@/lib/utils'
 import {
   formatLatency,
   formatThroughput,
+  formatWindow,
 } from '@/features/performance-metrics/lib/format'
 
 export type ModelPerfBadgeData = {
   avg_latency_ms: number
   success_rate: number
   avg_tps: number
+  window_seconds?: number
 }
 
 export interface ModelPerfBadgeProps extends React.HTMLAttributes<HTMLDivElement> {
@@ -48,6 +50,11 @@ export const ModelPerfBadge = memo(function ModelPerfBadge(
   }
 
   const { avg_latency_ms, avg_tps, success_rate } = props.perf
+  const windowSeconds = props.perf.window_seconds ?? 0
+  const windowLabel = formatWindow(windowSeconds, t)
+  const windowHint = windowLabel
+    ? ` · ${t('Stats window: {{window}}', { window: windowLabel })}`
+    : ''
 
   let statusColor = 'bg-emerald-500'
   if (success_rate < 99) {
@@ -63,7 +70,7 @@ export const ModelPerfBadge = memo(function ModelPerfBadge(
         props.className
       )}
     >
-      <div title={t('Average latency')} className='min-w-0'>
+      <div title={`${t('Average latency')}${windowHint}`} className='min-w-0'>
         <div className='text-muted-foreground/55 text-[10px] leading-4'>
           {t('Latency short')}
         </div>
@@ -71,7 +78,7 @@ export const ModelPerfBadge = memo(function ModelPerfBadge(
           {avg_latency_ms > 0 ? formatLatency(avg_latency_ms) : '—'}
         </div>
       </div>
-      <div title={t('Throughput')} className='min-w-0'>
+      <div title={`${t('Throughput')}${windowHint}`} className='min-w-0'>
         <div className='text-muted-foreground/55 truncate text-[10px] leading-4'>
           {t('Throughput short')}
         </div>
@@ -80,7 +87,7 @@ export const ModelPerfBadge = memo(function ModelPerfBadge(
         </div>
       </div>
       <div
-        title={`${t('Success rate')}: ${success_rate.toFixed(1)}%`}
+        title={`${t('Success rate')}: ${success_rate.toFixed(1)}%${windowHint}`}
         className='min-w-0'
       >
         <div className='text-muted-foreground/55 truncate text-[10px] leading-4'>

@@ -39,12 +39,14 @@ type BucketPoint struct {
 }
 
 type GroupResult struct {
-	Group        string        `json:"group"`
-	AvgTtftMs    int64         `json:"avg_ttft_ms"`
-	AvgLatencyMs int64         `json:"avg_latency_ms"`
-	SuccessRate  float64       `json:"success_rate"`
-	AvgTps       float64       `json:"avg_tps"`
-	Series       []BucketPoint `json:"series"`
+	Group         string        `json:"group"`
+	AvgTtftMs     int64         `json:"avg_ttft_ms"`
+	AvgLatencyMs  int64         `json:"avg_latency_ms"`
+	SuccessRate   float64       `json:"success_rate"`
+	AvgTps        float64       `json:"avg_tps"`
+	RequestCount  int64         `json:"-"`
+	WindowSeconds int64         `json:"window_seconds"`
+	Series        []BucketPoint `json:"series"`
 }
 
 type QueryResult struct {
@@ -54,11 +56,12 @@ type QueryResult struct {
 }
 
 type ModelSummary struct {
-	ModelName    string  `json:"model_name"`
-	AvgLatencyMs int64   `json:"avg_latency_ms"`
-	SuccessRate  float64 `json:"success_rate"`
-	AvgTps       float64 `json:"avg_tps"`
-	RequestCount int64   `json:"-"`
+	ModelName     string  `json:"model_name"`
+	AvgLatencyMs  int64   `json:"avg_latency_ms"`
+	SuccessRate   float64 `json:"success_rate"`
+	AvgTps        float64 `json:"avg_tps"`
+	RequestCount  int64   `json:"-"`
+	WindowSeconds int64   `json:"window_seconds"`
 }
 
 type SummaryAllResult struct {

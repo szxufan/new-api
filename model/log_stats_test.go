@@ -10,11 +10,15 @@ import (
 )
 
 func insertChannelStatRow(t *testing.T, channelId int, hourBucket int64, count, quota, tokenUsed int) {
+	insertChannelModelStatRow(t, channelId, "gpt-test", hourBucket, count, quota, tokenUsed)
+}
+
+func insertChannelModelStatRow(t *testing.T, channelId int, modelName string, hourBucket int64, count, quota, tokenUsed int) {
 	t.Helper()
 	require.NoError(t, DB.Create(&QuotaData{
 		UserID:    1,
 		Username:  "channel-stat-user",
-		ModelName: "gpt-test",
+		ModelName: modelName,
 		ChannelId: channelId,
 		CreatedAt: hourBucket,
 		Count:     count,
@@ -93,6 +97,71 @@ func TestGetChannelQuotaStats(t *testing.T) {
 	t.Run("empty result", func(t *testing.T) {
 		future := nextHour + 100*3600
 		empty, err := GetChannelQuotaStats(future, future)
+		require.NoError(t, err)
+		assert.Len(t, empty, 0)
+	})
+}
+
+// 渠道 × 模型聚合：排行图数据源，同一渠道不同时段/不同用户的行按模型合并。
+func TestGetChannelModelQuotaStats(t *testing.T) {
+	truncateTables(t)
+	require.NoError(t, DB.AutoMigrate(&QuotaData{}))
+	require.NoError(t, DB.Create(&Channel{Id: 1, Name: "channel-a", Key: "sk-a"}).Error)
+
+	base := time.Date(2026, 11, 27, 10, 30, 0, 0, time.UTC).Unix()
+	hour := base / 3600 * 3600
+	nextHour := hour + 3600
+
+	// 渠道 1 同模型跨时段两行 → 合并为一行
+	insertChannelModelStatRow(t, 1, "gpt-test", hour, 1, 100, 30)
+	insertChannelModelStatRow(t, 1, "gpt-test", nextHour, 1, 200, 15)
+	// 渠道 1 另一模型一行
+	insertChannelModelStatRow(t, 1, "claude-test", hour, 1, 50, 5)
+	// 已删除渠道保留 channel_id、名称为空
+	insertChannelModelStatRow(t, 99, "gpt-test", hour, 1, 7, 2)
+	// 历史存量行无渠道维度，归入 channel_id=0
+	insertChannelModelStatRow(t, 0, "gpt-test", hour, 1, 1, 0)
+
+	stats, err := GetChannelModelQuotaStats(0, 0)
+	require.NoError(t, err)
+	require.Len(t, stats, 4)
+
+	rows := make(map[string]ChannelModelQuotaStat, len(stats))
+	for _, stat := range stats {
+		rows[fmt.Sprintf("%d-%s", stat.ChannelId, stat.ModelName)] = stat
+	}
+
+	gpt := rows["1-gpt-test"]
+	assert.Equal(t, "channel-a", gpt.ChannelName)
+	assert.EqualValues(t, 2, gpt.Count)
+	assert.EqualValues(t, 300, gpt.Quota)
+	assert.EqualValues(t, 45, gpt.TokenUsed)
+
+	claude := rows["1-claude-test"]
+	assert.Equal(t, "channel-a", claude.ChannelName)
+	assert.EqualValues(t, 1, claude.Count)
+	assert.EqualValues(t, 50, claude.Quota)
+
+	deleted := rows["99-gpt-test"]
+	assert.Empty(t, deleted.ChannelName)
+	assert.EqualValues(t, 7, deleted.Quota)
+
+	noChannel := rows["0-gpt-test"]
+	assert.Empty(t, noChannel.ChannelName)
+	assert.EqualValues(t, 1, noChannel.Quota)
+
+	t.Run("time range filter", func(t *testing.T) {
+		ranged, err := GetChannelModelQuotaStats(nextHour, nextHour)
+		require.NoError(t, err)
+		require.Len(t, ranged, 1)
+		assert.Equal(t, 1, ranged[0].ChannelId)
+		assert.Equal(t, "gpt-test", ranged[0].ModelName)
+		assert.EqualValues(t, 200, ranged[0].Quota)
+	})
+
+	t.Run("empty result", func(t *testing.T) {
+		future := nextHour + 100*3600
+		empty, err := GetChannelModelQuotaStats(future, future)
 		require.NoError(t, err)
 		assert.Len(t, empty, 0)
 	})

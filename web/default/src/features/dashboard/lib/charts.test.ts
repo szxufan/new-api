@@ -25,6 +25,7 @@ import {
   processChartData,
   processUserChartData,
   processUserModelChartData,
+  processChannelModelChartData,
   getChannelSeriesName,
   buildCacheHitRateData,
   buildCacheHitRateSpec,
@@ -495,6 +496,180 @@ describe('processUserModelChartData', () => {
     expect(countColor).toBeDefined()
     expect(countColor).toHaveProperty('specified')
     expect(typeof countColor.specified).toBe('object')
+  })
+})
+
+describe('processChannelModelChartData', () => {
+  const normalData: ChannelQuotaDataItem[] = [
+    {
+      channel_id: 1,
+      channel_name: 'openai-main',
+      model_name: 'gpt-4',
+      quota: 500000,
+      count: 10,
+      created_at: 0,
+    },
+    {
+      channel_id: 1,
+      channel_name: 'openai-main',
+      model_name: 'claude',
+      quota: 300000,
+      count: 5,
+      created_at: 0,
+    },
+    {
+      channel_id: 2,
+      channel_name: 'claude-relay',
+      model_name: 'gpt-4',
+      quota: 200000,
+      count: 8,
+      created_at: 0,
+    },
+    {
+      channel_id: 2,
+      channel_name: 'claude-relay',
+      model_name: 'claude',
+      quota: 100000,
+      count: 3,
+      created_at: 0,
+    },
+    {
+      // 已删除渠道：名称为空，回退 #id
+      channel_id: 99,
+      channel_name: '',
+      model_name: 'gpt-4',
+      quota: 50000,
+      count: 2,
+      created_at: 0,
+    },
+  ]
+
+  it('should return horizontal stacked bar specs keyed by Channel/Model', () => {
+    const result = processChannelModelChartData(
+      normalData,
+      mockT,
+      10,
+      'default'
+    )
+
+    expect(result.spec_channel_model_quota_rank).toBeDefined()
+    expect(result.spec_channel_model_quota_rank.type).toBe('bar')
+    expect(result.spec_channel_model_quota_rank.xField).toBe('Quota')
+    expect(result.spec_channel_model_quota_rank.yField).toBe('Channel')
+    expect(result.spec_channel_model_quota_rank.seriesField).toBe('Model')
+    expect(result.spec_channel_model_quota_rank.stack).toBe(true)
+    expect(result.spec_channel_model_quota_rank.direction).toBe('horizontal')
+
+    expect(result.spec_channel_model_count_rank).toBeDefined()
+    expect(result.spec_channel_model_count_rank.xField).toBe('Count')
+    expect(result.spec_channel_model_count_rank.yField).toBe('Channel')
+  })
+
+  it('should sort channels by total quota descending', () => {
+    const result = processChannelModelChartData(
+      normalData,
+      mockT,
+      10,
+      'default'
+    )
+    const quotaData = result.spec_channel_model_quota_rank.data[0].values
+
+    const channelOrder = quotaData.map((d: { Channel: string }) => d.Channel)
+    const firstOpenai = channelOrder.indexOf('openai-main')
+    const firstRelay = channelOrder.indexOf('claude-relay')
+    const firstDeleted = channelOrder.indexOf('#99')
+
+    expect(firstOpenai).toBeLessThan(firstRelay)
+    expect(firstRelay).toBeLessThan(firstDeleted)
+  })
+
+  it('should respect Top N channel limit', () => {
+    const result = processChannelModelChartData(normalData, mockT, 2, 'default')
+    const quotaData = result.spec_channel_model_quota_rank.data[0].values
+    const channels = new Set(
+      quotaData.map((d: { Channel: string }) => d.Channel)
+    )
+
+    expect(channels.size).toBe(2)
+    expect(channels.has('openai-main')).toBe(true)
+    expect(channels.has('claude-relay')).toBe(true)
+    expect(channels.has('#99')).toBe(false)
+  })
+
+  it('should have correct quota/count values per channel-model cell', () => {
+    const result = processChannelModelChartData(
+      normalData,
+      mockT,
+      10,
+      'default'
+    )
+
+    const quotaData = result.spec_channel_model_quota_rank.data[0].values
+    const openaiGpt4 = quotaData.find(
+      (d: { Channel: string; Model: string }) =>
+        d.Channel === 'openai-main' && d.Model === 'gpt-4'
+    )
+    expect(openaiGpt4).toBeDefined()
+    expect(openaiGpt4.Quota).toBe(500000)
+
+    const countData = result.spec_channel_model_count_rank.data[0].values
+    const relayClaude = countData.find(
+      (d: { Channel: string; Model: string }) =>
+        d.Channel === 'claude-relay' && d.Model === 'claude'
+    )
+    expect(relayClaude).toBeDefined()
+    expect(relayClaude.Count).toBe(3)
+  })
+
+  it('should pad zero for missing (channel, model) combinations to enable stacking', () => {
+    const result = processChannelModelChartData(
+      normalData,
+      mockT,
+      10,
+      'default'
+    )
+    const quotaData = result.spec_channel_model_quota_rank.data[0].values
+
+    // Top3 渠道 × 2 模型 = 6 行
+    expect(quotaData).toHaveLength(6)
+
+    const deletedClaude = quotaData.find(
+      (d: { Channel: string; Model: string }) =>
+        d.Channel === '#99' && d.Model === 'claude'
+    )
+    expect(deletedClaude).toBeDefined()
+    expect(deletedClaude.Quota).toBe(0)
+  })
+
+  it('should return valid empty specs when data is empty or null', () => {
+    const empty = processChannelModelChartData([], mockT, 10, 'default')
+    expect(empty.spec_channel_model_quota_rank.data[0].values).toEqual([])
+    expect(empty.spec_channel_model_count_rank.data[0].values).toEqual([])
+
+    const nullData = processChannelModelChartData(
+      null as unknown as ChannelQuotaDataItem[],
+      mockT,
+      10,
+      'default'
+    )
+    expect(nullData.spec_channel_model_quota_rank.data[0].values).toEqual([])
+    expect(nullData.spec_channel_model_count_rank.data[0].values).toEqual([])
+  })
+
+  it('should use color.specified for model color mapping', () => {
+    const result = processChannelModelChartData(
+      normalData,
+      mockT,
+      10,
+      'default'
+    )
+
+    expect(result.spec_channel_model_quota_rank.color).toHaveProperty(
+      'specified'
+    )
+    expect(result.spec_channel_model_count_rank.color).toHaveProperty(
+      'specified'
+    )
   })
 })
 

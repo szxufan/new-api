@@ -38,6 +38,7 @@ import {
   formatRequestCount,
   formatThroughput,
   formatUptimePct,
+  formatWindow,
 } from '@/features/performance-metrics/lib/format'
 import type { PerfModelSummary } from '@/features/performance-metrics/types'
 
@@ -122,6 +123,20 @@ export function PerformanceHealthPanel(props: PerformanceHealthPanelProps) {
   }, [models])
 
   const topModels = useMemo(() => models.slice(0, limit), [models, limit])
+  // Averages are dynamic-window per model, so show the widest window covered
+  // (or the full query window when there is no data yet).
+  const maxWindowSeconds = useMemo(
+    () =>
+      models.reduce(
+        (max, model) => Math.max(max, model.window_seconds ?? 0),
+        0
+      ),
+    [models]
+  )
+  const windowLabel = formatWindow(
+    maxWindowSeconds > 0 ? maxWindowSeconds : PERFORMANCE_WINDOW_HOURS * 3600,
+    t
+  )
   const loading = metricsQuery.isLoading
   const activeLoading = activeQuery.isLoading
   const activeStats = activeQuery.data?.data
@@ -136,7 +151,7 @@ export function PerformanceHealthPanel(props: PerformanceHealthPanelProps) {
         />
         <h3 className='text-sm font-semibold'>{t('Performance health')}</h3>
         <span className='text-muted-foreground ml-auto text-xs'>
-          {t('Performance metrics for the last 24 hours')}
+          {t('Dynamic windows up to {{window}}', { window: windowLabel })}
         </span>
       </div>
 

@@ -56,6 +56,23 @@ func GetQuotaDatesByUserAndModel(c *gin.Context) {
 	})
 }
 
+// GetQuotaDatesByChannelAndModel 渠道调用分析看板数据：按渠道 + 模型聚合 quota_data
+// （查询区间整体 SUM，不含时间桶），供渠道模型消耗/调用次数排行图使用。仅管理员可用。
+func GetQuotaDatesByChannelAndModel(c *gin.Context) {
+	startTimestamp, _ := strconv.ParseInt(c.Query("start_timestamp"), 10, 64)
+	endTimestamp, _ := strconv.ParseInt(c.Query("end_timestamp"), 10, 64)
+	stats, err := model.GetChannelModelQuotaStats(startTimestamp, endTimestamp)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"message": "",
+		"data":    stats,
+	})
+}
+
 // GetQuotaDataRebuildPreview 重建前预览：对比 logs 与 quota_data 的时间覆盖，
 // 供管理员判断日志是否完整（日志被清理过则重建会丢历史）。
 func GetQuotaDataRebuildPreview(c *gin.Context) {

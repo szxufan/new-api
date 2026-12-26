@@ -93,6 +93,7 @@ const perfSchema = z.object({
   'perf_metrics_setting.flush_interval': z.coerce.number().min(1),
   'perf_metrics_setting.bucket_time': z.enum(['minute', '5min', 'hour']),
   'perf_metrics_setting.retention_days': z.coerce.number().min(0),
+  'perf_metrics_setting.min_samples': z.coerce.number().min(0),
 })
 
 type PerfFormValues = z.infer<typeof perfSchema>
@@ -640,6 +641,28 @@ export function PerformanceSection(props: Props) {
                   </FormControl>
                   <FormDescription>
                     {t('0 means data is kept permanently')}
+                  </FormDescription>
+                </FormItem>
+              )}
+            />
+            <FormField
+              control={form.control}
+              name='perf_metrics_setting.min_samples'
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>{t('Dynamic window minimum samples')}</FormLabel>
+                  <FormControl>
+                    <Input
+                      type='number'
+                      min={0}
+                      {...field}
+                      disabled={!perfMetricsEnabled}
+                    />
+                  </FormControl>
+                  <FormDescription>
+                    {t(
+                      'Averages walk back from the newest data until this many requests are covered; 0 disables the dynamic window'
+                    )}
                   </FormDescription>
                 </FormItem>
               )}

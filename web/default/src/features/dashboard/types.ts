@@ -136,6 +136,13 @@ export interface ProcessedUserChartData {
   spec_user_model_count_rank: VChartSpec
 }
 
+// 渠道模型排行（渠道调用分析看板）：与用户模型排行同构，
+// Y 轴为 Top N 渠道（datum 字段 Channel），系列为模型
+export interface ProcessedChannelModelChartData {
+  spec_channel_model_quota_rank: VChartSpec
+  spec_channel_model_count_rank: VChartSpec
+}
+
 // ============================================================================
 // Announcement Types
 // ============================================================================

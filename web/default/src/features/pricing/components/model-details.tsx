@@ -49,6 +49,7 @@ import {
   formatLatency,
   formatThroughput,
   formatUptimePct,
+  formatWindow,
 } from '@/features/performance-metrics/lib/format'
 import { DEFAULT_TOKEN_UNIT, QUOTA_TYPE_VALUES } from '../constants'
 import { usePricingData } from '../hooks/use-pricing-data'
@@ -173,6 +174,7 @@ function OverviewMetric(props: {
   icon: React.ComponentType<{ className?: string }>
   label: string
   value: React.ReactNode
+  hint?: string
   intent?: 'default' | 'warning' | 'success'
 }) {
   const Icon = props.icon
@@ -194,6 +196,11 @@ function OverviewMetric(props: {
         >
           {props.value}
         </div>
+        {props.hint && (
+          <div className='text-muted-foreground/70 truncate text-[10px]'>
+            {props.hint}
+          </div>
+        )}
       </div>
     </div>
   )
@@ -238,6 +245,14 @@ function OverviewSummaryGrid(props: { model: PricingModel }) {
             latencyValues.length
         )
       : 0
+  const maxWindowSeconds = groups.reduce(
+    (max, group) => Math.max(max, group.window_seconds ?? 0),
+    0
+  )
+  const windowLabel = formatWindow(maxWindowSeconds, t)
+  const windowHint = windowLabel
+    ? t('Per-group windows up to {{window}}', { window: windowLabel })
+    : undefined
 
   return (
     <div className='bg-muted/20 grid overflow-hidden rounded-lg border sm:grid-cols-3 sm:divide-x'>
@@ -245,11 +260,13 @@ function OverviewSummaryGrid(props: { model: PricingModel }) {
         icon={Timer}
         label='TPS'
         value={formatThroughput(avgTps)}
+        hint={windowHint}
       />
       <OverviewMetric
         icon={Timer}
         label={t('Average latency')}
         value={formatLatency(avgLatency)}
+        hint={windowHint}
       />
       <OverviewMetric
         icon={HeartPulse}

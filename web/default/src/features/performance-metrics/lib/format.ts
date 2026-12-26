@@ -16,6 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import type { TFunction } from 'i18next'
+
 export function formatThroughput(tps: number): string {
   if (!Number.isFinite(tps) || tps <= 0) return '—'
   if (tps >= 1_000) return `${(tps / 1_000).toFixed(1)}K t/s`
@@ -38,4 +40,21 @@ export function formatRequestCount(count: number): string {
   if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(1)}M`
   if (count >= 1_000) return `${(count / 1_000).toFixed(1)}K`
   return String(count)
+}
+
+// Formats a statistics window length as a localized compact duration, e.g.
+// "45 min" / "3.2 h". Returns an empty string for invalid input so callers
+// can fall back gracefully. Uses unit abbreviations and `value` (not `count`)
+// so values like 1 or 3.2 never need plural-suffix lookups.
+export function formatWindow(seconds: number, t: TFunction): string {
+  if (!Number.isFinite(seconds) || seconds <= 0) return ''
+  // Rounding can turn a sub-hour value (e.g. 3599s) into 60 minutes, so the
+  // minute branch is capped at 59 and the rest falls through to hours.
+  const minutes = Math.max(1, Math.round(seconds / 60))
+  if (minutes < 60) {
+    return t('{{value}} min', { value: minutes })
+  }
+  const hours = seconds / 3600
+  const value = hours < 10 ? Math.round(hours * 10) / 10 : Math.round(hours)
+  return t('{{value}} h', { value })
 }

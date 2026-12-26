@@ -36,6 +36,7 @@ export {
   processChartData,
   processUserChartData,
   processUserModelChartData,
+  processChannelModelChartData,
   getChannelSeriesName,
   buildCacheHitRateData,
   buildCacheHitRateSpec,

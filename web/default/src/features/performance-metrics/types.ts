@@ -30,6 +30,7 @@ export type PerformanceGroup = {
   avg_latency_ms: number
   success_rate: number
   avg_tps: number
+  window_seconds?: number
   series: PerformanceSeriesPoint[]
 }
 
@@ -49,6 +50,7 @@ export type PerfModelSummary = {
   success_rate: number
   avg_tps: number
   request_count?: number
+  window_seconds?: number
 }
 
 export type PerfSummaryAllData = {

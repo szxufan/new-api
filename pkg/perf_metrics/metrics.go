@@ -266,7 +266,7 @@ func Query(params QueryParams) (QueryResult, error) {
 		return true
 	})
 
-	return buildQueryResult(params.Model, merged), nil
+	return buildQueryResult(params.Model, merged, startTs, endTs, int64(perf_metrics_setting.GetMinSamples())), nil
 }
 
 func QuerySummaryAll(hours int, groups []string) (SummaryAllResult, error) {
@@ -306,9 +306,14 @@ func QuerySummaryAll(hours int, groups []string) (SummaryAllResult, error) {
 		break
 	}
 
-	totals := map[string]counters{}
+	modelBuckets := map[string]map[int64]counters{}
 	for _, row := range rows {
-		totals[row.ModelName] = counters{
+		buckets := modelBuckets[row.ModelName]
+		if buckets == nil {
+			buckets = map[int64]counters{}
+			modelBuckets[row.ModelName] = buckets
+		}
+		buckets[row.BucketTs] = counters{
 			requestCount:   row.RequestCount,
 			successCount:   row.SuccessCount,
 			totalLatencyMs: row.TotalLatencyMs,
@@ -337,18 +342,36 @@ func QuerySummaryAll(hours int, groups []string) (SummaryAllResult, error) {
 		if snap.requestCount == 0 {
 			return true
 		}
-		cur := totals[k.model]
+		buckets := modelBuckets[k.model]
+		if buckets == nil {
+			buckets = map[int64]counters{}
+			modelBuckets[k.model] = buckets
+		}
+		cur := buckets[k.bucketTs]
 		cur.requestCount += snap.requestCount
 		cur.successCount += snap.successCount
 		cur.totalLatencyMs += snap.totalLatencyMs
 		cur.outputTokens += snap.outputTokens
 		cur.generationMs += snap.generationMs
-		totals[k.model] = cur
+		buckets[k.bucketTs] = cur
 		return true
 	})
 
-	models := make([]ModelSummary, 0, len(totals))
-	for name, total := range totals {
+	minSamples := int64(perf_metrics_setting.GetMinSamples())
+	models := make([]ModelSummary, 0, len(modelBuckets))
+	for name, buckets := range modelBuckets {
+		cutoff, reached := dynamicCutoff(buckets, minSamples)
+		total := counters{}
+		for ts, value := range buckets {
+			if ts < cutoff {
+				continue
+			}
+			total.requestCount += value.requestCount
+			total.successCount += value.successCount
+			total.totalLatencyMs += value.totalLatencyMs
+			total.outputTokens += value.outputTokens
+			total.generationMs += value.generationMs
+		}
 		if total.requestCount == 0 {
 			continue
 		}
@@ -359,11 +382,12 @@ func QuerySummaryAll(hours int, groups []string) (SummaryAllResult, error) {
 			avgTps = float64(total.outputTokens) / (float64(total.generationMs) / 1000.0)
 		}
 		models = append(models, ModelSummary{
-			ModelName:    name,
-			AvgLatencyMs: avgLatency,
-			SuccessRate:  math.Round(successRate*100) / 100,
-			AvgTps:       math.Round(avgTps*100) / 100,
-			RequestCount: total.requestCount,
+			ModelName:     name,
+			AvgLatencyMs:  avgLatency,
+			SuccessRate:   math.Round(successRate*100) / 100,
+			AvgTps:        math.Round(avgTps*100) / 100,
+			RequestCount:  total.requestCount,
+			WindowSeconds: effectiveWindowSeconds(startTs, endTs, cutoff, reached),
 		})
 	}
 	sort.Slice(models, func(i, j int) bool {
@@ -445,7 +469,49 @@ func mergeCounters(merged map[bucketKey]counters, key bucketKey, value counters)
 	merged[key] = current
 }
 
-func buildQueryResult(modelName string, merged map[bucketKey]counters) QueryResult {
+// dynamicCutoff walks buckets newest-first and returns the oldest bucket ts
+// to include so the cumulative request count reaches minSamples, plus whether
+// the threshold was reached. When the window never accumulates that many
+// samples, or minSamples <= 0 (dynamic window disabled), the oldest bucket ts
+// is returned with false so callers report the full window. Returns (0, false)
+// for an empty bucket set.
+func dynamicCutoff(buckets map[int64]counters, minSamples int64) (int64, bool) {
+	if len(buckets) == 0 {
+		return 0, false
+	}
+	timestamps := make([]int64, 0, len(buckets))
+	for ts := range buckets {
+		timestamps = append(timestamps, ts)
+	}
+	sort.Slice(timestamps, func(i, j int) bool {
+		return timestamps[i] > timestamps[j]
+	})
+	cutoff := timestamps[len(timestamps)-1]
+	if minSamples <= 0 {
+		return cutoff, false
+	}
+	var seen int64
+	for _, ts := range timestamps {
+		seen += buckets[ts].requestCount
+		cutoff = ts
+		if seen >= minSamples {
+			return cutoff, true
+		}
+	}
+	return cutoff, false
+}
+
+func effectiveWindowSeconds(startTs, endTs, cutoff int64, reached bool) int64 {
+	if reached {
+		if window := endTs - cutoff; window > 0 {
+			return window
+		}
+		return 1
+	}
+	return endTs - startTs
+}
+
+func buildQueryResult(modelName string, merged map[bucketKey]counters, startTs, endTs int64, minSamples int64) QueryResult {
 	groupBuckets := map[string]map[int64]counters{}
 	for key, value := range merged {
 		if value.requestCount == 0 {
@@ -474,27 +540,34 @@ func buildQueryResult(modelName string, merged map[bucketKey]counters) QueryResu
 			return timestamps[i] < timestamps[j]
 		})
 
+		cutoff, reached := dynamicCutoff(buckets, minSamples)
 		total := counters{}
 		series := make([]BucketPoint, 0, len(timestamps))
 		for _, ts := range timestamps {
 			value := buckets[ts]
-			total.requestCount += value.requestCount
-			total.successCount += value.successCount
-			total.totalLatencyMs += value.totalLatencyMs
-			total.ttftSumMs += value.ttftSumMs
-			total.ttftCount += value.ttftCount
-			total.outputTokens += value.outputTokens
-			total.generationMs += value.generationMs
+			// Averages follow the dynamic window; the series keeps the full
+			// window so trend charts still show history with their time axis.
+			if ts >= cutoff {
+				total.requestCount += value.requestCount
+				total.successCount += value.successCount
+				total.totalLatencyMs += value.totalLatencyMs
+				total.ttftSumMs += value.ttftSumMs
+				total.ttftCount += value.ttftCount
+				total.outputTokens += value.outputTokens
+				total.generationMs += value.generationMs
+			}
 			series = append(series, bucketPoint(ts, value))
 		}
 
 		results = append(results, GroupResult{
-			Group:        group,
-			AvgTtftMs:    avg(total.ttftSumMs, total.ttftCount),
-			AvgLatencyMs: avg(total.totalLatencyMs, total.requestCount),
-			SuccessRate:  successRate(total),
-			AvgTps:       avgTps(total),
-			Series:       series,
+			Group:         group,
+			AvgTtftMs:     avg(total.ttftSumMs, total.ttftCount),
+			AvgLatencyMs:  avg(total.totalLatencyMs, total.requestCount),
+			SuccessRate:   successRate(total),
+			AvgTps:        avgTps(total),
+			RequestCount:  total.requestCount,
+			WindowSeconds: effectiveWindowSeconds(startTs, endTs, cutoff, reached),
+			Series:        series,
 		})
 	}
 

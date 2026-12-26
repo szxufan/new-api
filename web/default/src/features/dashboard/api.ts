@@ -119,6 +119,19 @@ export async function getUserQuotaDataByUserAndModel(params: {
   return res.data
 }
 
+// 渠道 × 模型聚合数据（管理员）：渠道模型消耗/调用次数排行图数据源，
+// 与 /api/data/channels 同源同保留期，但不带时间桶（区间整体 SUM）。
+export async function getChannelQuotaDataByChannelAndModel(params: {
+  start_timestamp: number
+  end_timestamp: number
+}) {
+  const res = await api.get<{
+    success: boolean
+    data: ChannelQuotaDataItem[]
+  }>('/api/data/channels/models', { params })
+  return res.data
+}
+
 export async function getUptimeStatus() {
   const res = await api.get<{ success: boolean; data: UptimeGroupResult[] }>(
     '/api/uptime/status'

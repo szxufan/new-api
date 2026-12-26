@@ -110,6 +110,12 @@ const LazyChannelCacheHitRateChart = lazy(() =>
   }))
 )
 
+const LazyChannelModelRankCharts = lazy(() =>
+  import('./components/channels/channel-model-rank-charts').then((m) => ({
+    default: m.ChannelModelRankCharts,
+  }))
+)
+
 function LogStatCardsFallback() {
   return (
     <div className='overflow-hidden rounded-lg border'>
@@ -474,6 +480,11 @@ export function Dashboard() {
                       DEFAULT_TIME_GRANULARITY
                     }
                   />
+                </Suspense>
+              </FadeIn>
+              <FadeIn delay={0.2}>
+                <Suspense fallback={<ModelChartsFallback />}>
+                  <LazyChannelModelRankCharts filters={channelFilters} />
                 </Suspense>
               </FadeIn>
             </>
