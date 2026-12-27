@@ -31,11 +31,19 @@ vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }))
 
-vi.mock('../../lib', () => ({
-  // 与真实实现保持一致：0 会被渲染为“Not tested”
-  formatResponseTime: (value: number) =>
-    value === 0 ? 'Not tested' : `${value} ms`,
-}))
+// 格式化函数定义在 channel-utils，由 lib/channel-detailed-test 直接引用
+vi.mock('../../lib/channel-utils', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../../lib/channel-utils')>()
+  return {
+    ...actual,
+    // 与真实实现保持一致：0 会被渲染为“Not tested”
+    formatResponseTime: (value: number) =>
+      value === 0 ? 'Not tested' : `${value} ms`,
+  }
+})
+
+vi.mock('@/hooks/use-mobile', () => ({ useIsMobile: () => false }))
 
 vi.mock('../../api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../api')>()
@@ -580,5 +588,66 @@ describe('ChannelDetailedTestPanel', () => {
 
     pending.resolve({ success: true, data: mockResult() })
     expect(await screen.findByText('Partially passed')).toBeInTheDocument()
+  })
+
+  it('switches between single-model and compare modes while sharing the test items', () => {
+    renderPanel()
+
+    // 默认为单模型模式
+    expect(
+      screen.getByRole('button', { name: 'Run detailed test' })
+    ).toBeInTheDocument()
+    expect(screen.queryByText('Models to compare')).not.toBeInTheDocument()
+    expect(
+      screen.getByText(
+        'Each selected item sends one real upstream request and may incur token charges.'
+      )
+    ).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Compare models' }))
+    expect(screen.getByText('Models to compare')).toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: 'Run detailed test' })
+    ).not.toBeInTheDocument()
+    expect(
+      screen.getByText(
+        'Every model runs the selected items one after another, and each item sends one real upstream request that may incur token charges.'
+      )
+    ).toBeInTheDocument()
+    // 子项勾选在两种模式间共享
+    expect(
+      screen.getByRole('checkbox', { name: 'Image understanding' })
+    ).toBeChecked()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Single model' }))
+    expect(
+      screen.getByRole('button', { name: 'Run detailed test' })
+    ).toBeInTheDocument()
+    expect(screen.queryByText('Models to compare')).not.toBeInTheDocument()
+  })
+
+  it('locks the mode toggle and test items while a test is running', async () => {
+    const pending = deferred<{
+      success: boolean
+      data: ChannelDetailedTestResult
+    }>()
+    mockedTestChannelDetailed.mockReturnValueOnce(pending.promise)
+
+    renderPanel()
+    fireEvent.click(screen.getByRole('button', { name: 'Run detailed test' }))
+
+    // Base UI 的禁用态以 aria-disabled 表达（保持可聚焦）
+    expect(
+      screen.getByRole('button', { name: 'Compare models' })
+    ).toHaveAttribute('aria-disabled', 'true')
+    expect(
+      screen.getByRole('checkbox', { name: 'Image understanding' })
+    ).toHaveAttribute('aria-disabled', 'true')
+
+    pending.resolve({ success: true, data: mockResult() })
+    await screen.findByText('Partially passed')
+    expect(
+      screen.getByRole('button', { name: 'Compare models' })
+    ).not.toHaveAttribute('aria-disabled', 'true')
   })
 })

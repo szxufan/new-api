@@ -479,6 +479,14 @@ export const STATIC_I18N_KEYS = [
   'Batch detection failed',
   'Batch detection complete: {{channels}} channels, {{add}} to add, {{remove}} to remove, {{fails}} failed',
 
+  // Channel detailed test (ITEM_LABELS in features/channels/lib/channel-detailed-test.ts)
+  'Streaming performance',
+  'Tool calling',
+  'Image understanding',
+  'PDF document',
+  'Audio input',
+  'Video Input',
+
   // Misc
   'Cancel',
   'Status',
