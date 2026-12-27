@@ -48,6 +48,7 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 		other["reasoning_effort"] = relayInfo.ReasoningEffort
 	}
 	AppendModelMappingInfo(relayInfo, other)
+	AppendServedByModelInfo(relayInfo, other)
 
 	isSystemPromptOverwritten := common.GetContextKeyBool(ctx, constant.ContextKeySystemPromptOverride)
 	if isSystemPromptOverwritten {
@@ -102,6 +103,17 @@ func AppendModelMappingInfo(relayInfo *relaycommon.RelayInfo, other map[string]i
 	if relayInfo.IsModelMapped {
 		other["is_model_mapped"] = true
 		other["upstream_model_name"] = relayInfo.UpstreamModelName
+	}
+}
+
+// AppendServedByModelInfo 写入 X-Served-By 响应头记录的上游实际服务模型（other.served_by_model）。
+// SetServedByModel 已过滤与当前请求模型一致的值，此处仅在有差异时写入。
+func AppendServedByModelInfo(relayInfo *relaycommon.RelayInfo, other map[string]interface{}) {
+	if relayInfo == nil || other == nil || relayInfo.ChannelMeta == nil {
+		return
+	}
+	if relayInfo.ServedByModel != "" {
+		other["served_by_model"] = relayInfo.ServedByModel
 	}
 }
 

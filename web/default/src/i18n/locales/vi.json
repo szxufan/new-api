@@ -4853,6 +4853,8 @@
     "Upstream metadata that already states a limit is adopted directly, and the corresponding search is skipped.": "Siêu dữ liệu upstream đã nêu giới hạn sẽ được dùng trực tiếp và bỏ qua lần tìm kiếm tương ứng.",
     "Upstream metadata unavailable": "Không lấy được siêu dữ liệu upstream",
     "Upstream model": "Mô hình upstream",
+    "Upstream Model": "Mô hình upstream",
+    "Upstream Model:": "Mô hình upstream:",
     "Upstream Model Detection Settings": "Cài đặt phát hiện mô hình nguồn",
     "Upstream model metadata": "Siêu dữ liệu mô hình upstream",
     "Upstream Model Update Check": "Kiểm tra cập nhật mô hình nguồn",

@@ -51,10 +51,8 @@ func LogTaskConsumption(c *gin.Context, info *relaycommon.RelayInfo) {
 	if !channelPriceFactors.IsIdentity() {
 		other["channel_price_factors"] = channelPriceFactors.ToMap()
 	}
-	if info.IsModelMapped {
-		other["is_model_mapped"] = true
-		other["upstream_model_name"] = info.UpstreamModelName
-	}
+	AppendModelMappingInfo(info, other)
+	AppendServedByModelInfo(info, other)
 	// 写入重试次数和重试耗时（如果有重试的话）
 	retryCount := common.GetContextKeyInt(c, constant.ContextKeyRetryCount)
 	if retryCount > 0 {
@@ -146,6 +144,9 @@ func taskBillingOther(task *model.Task) map[string]interface{} {
 	if props.UpstreamModelName != "" && props.UpstreamModelName != props.OriginModelName {
 		other["is_model_mapped"] = true
 		other["upstream_model_name"] = props.UpstreamModelName
+	}
+	if props.ServedByModel != "" {
+		other["served_by_model"] = props.ServedByModel
 	}
 	return other
 }

@@ -184,6 +184,8 @@ var CohereSafetySetting string
 const (
 	RequestIdKey         = "X-Oneapi-Request-Id"
 	UpstreamRequestIdKey = "X-Upstream-Request-Id"
+	// UpstreamServedByHeader 部分渠道返回的「上游实际服务模型」响应头
+	UpstreamServedByHeader = "X-Served-By"
 )
 
 const (

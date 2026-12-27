@@ -145,6 +145,8 @@ export interface LogOtherData {
   cache_creation_ratio_1h?: number
   is_model_mapped?: boolean
   upstream_model_name?: string
+  // 上游 X-Served-By 响应头返回的实际服务模型（与请求模型不一致时记录）
+  served_by_model?: string
   audio_ratio?: number
   audio_completion_ratio?: number
   // 渠道价格系数（总系数/时间段/单项），后端仅在非 1 时记录：
@@ -281,6 +283,7 @@ export interface TaskLog {
 export interface TaskLogProperties {
   input?: string
   upstream_model_name?: string
+  served_by_model?: string
   origin_model_name?: string
   /** 客户端请求的时长（秒）；-1 智能时长；缺省为未指定 */
   duration?: number

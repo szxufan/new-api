@@ -73,6 +73,7 @@ func TestRecordFinalErrorLogIncludesUpstreamModel(t *testing.T) {
 		channelId     int
 		relayInfo     *relaycommon.RelayInfo
 		wantUpstream  string
+		wantServedBy  string
 		wantNoMapping bool
 	}{
 		{
@@ -84,6 +85,18 @@ func TestRecordFinalErrorLogIncludesUpstreamModel(t *testing.T) {
 				IsModelMapped:     true,
 			}},
 			wantUpstream: "gpt-4o-2024-11-20",
+		},
+		{
+			name:      "writes served by model from x-served-by header",
+			channelId: 7,
+			relayInfo: &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{
+				ChannelId:         7,
+				UpstreamModelName: "gpt-4o-2024-11-20",
+				IsModelMapped:     true,
+				ServedByModel:     "gpt-4o-2024-12-01",
+			}},
+			wantUpstream: "gpt-4o-2024-11-20",
+			wantServedBy: "gpt-4o-2024-12-01",
 		},
 		{
 			name:      "unmapped channel writes no mapping info",
@@ -103,6 +116,7 @@ func TestRecordFinalErrorLogIncludesUpstreamModel(t *testing.T) {
 				ChannelId:         7,
 				UpstreamModelName: "gpt-4o-2024-11-20",
 				IsModelMapped:     true,
+				ServedByModel:     "gpt-4o-2024-12-01",
 			}},
 			wantNoMapping: true,
 		},
@@ -132,10 +146,16 @@ func TestRecordFinalErrorLogIncludesUpstreamModel(t *testing.T) {
 			if tt.wantNoMapping {
 				assert.NotContains(t, other, "is_model_mapped")
 				assert.NotContains(t, other, "upstream_model_name")
+				assert.NotContains(t, other, "served_by_model")
 				return
 			}
 			assert.Equal(t, true, other["is_model_mapped"])
 			assert.Equal(t, tt.wantUpstream, other["upstream_model_name"])
+			if tt.wantServedBy == "" {
+				assert.NotContains(t, other, "served_by_model")
+			} else {
+				assert.Equal(t, tt.wantServedBy, other["served_by_model"])
+			}
 		})
 	}
 }

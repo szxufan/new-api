@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"testing"
 	"time"
@@ -12,6 +13,8 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/QuantumNous/new-api/types"
+	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -189,6 +192,63 @@ func countLogs(t *testing.T) int64 {
 // ===========================================================================
 // RefundTaskQuota tests
 // ===========================================================================
+
+func TestTaskBillingOtherIncludesServedByModel(t *testing.T) {
+	task := &model.Task{
+		Properties: model.Properties{
+			OriginModelName:   "gpt-4o",
+			UpstreamModelName: "gpt-4o-2024-08-06",
+			ServedByModel:     "gpt-4o-2024-11-20",
+		},
+	}
+	other := taskBillingOther(task)
+	assert.Equal(t, "gpt-4o-2024-11-20", other["served_by_model"])
+	assert.Equal(t, true, other["is_model_mapped"])
+	assert.Equal(t, "gpt-4o-2024-08-06", other["upstream_model_name"])
+
+	otherNoServed := taskBillingOther(&model.Task{
+		Properties: model.Properties{OriginModelName: "gpt-4o"},
+	})
+	assert.NotContains(t, otherNoServed, "served_by_model")
+}
+
+func TestLogTaskConsumptionIncludesServedByModel(t *testing.T) {
+	truncate(t)
+	gin.SetMode(gin.TestMode)
+
+	const userID, tokenID, channelID = 21, 21, 21
+	seedUser(t, userID, 10000)
+	seedToken(t, tokenID, userID, "sk-task-served", 5000)
+	seedChannel(t, channelID)
+
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", nil)
+	ctx.Set("token_name", "test_token")
+
+	info := &relaycommon.RelayInfo{
+		UserId:          userID,
+		TokenId:         tokenID,
+		UsingGroup:      "default",
+		OriginModelName: "gpt-4o",
+		TaskRelayInfo:   &relaycommon.TaskRelayInfo{Action: "generate"},
+		PriceData:       types.PriceData{ModelPrice: 0.02},
+		ChannelMeta: &relaycommon.ChannelMeta{
+			ChannelId:         channelID,
+			UpstreamModelName: "gpt-4o-2024-08-06",
+			IsModelMapped:     true,
+			ServedByModel:     "gpt-4o-2024-11-20",
+		},
+	}
+	LogTaskConsumption(ctx, info)
+
+	log := getLastLog(t)
+	require.NotNil(t, log)
+	other, err := common.StrToMap(log.Other)
+	require.NoError(t, err)
+	assert.Equal(t, "gpt-4o-2024-11-20", other["served_by_model"])
+	assert.Equal(t, true, other["is_model_mapped"])
+	assert.Equal(t, "gpt-4o-2024-08-06", other["upstream_model_name"])
+}
 
 func TestRefundTaskQuota_Wallet(t *testing.T) {
 	truncate(t)

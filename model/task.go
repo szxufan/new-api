@@ -79,7 +79,9 @@ func (t *Task) GetData(v any) error {
 type Properties struct {
 	Input             string `json:"input"`
 	UpstreamModelName string `json:"upstream_model_name,omitempty"`
-	OriginModelName   string `json:"origin_model_name,omitempty"`
+	// ServedByModel 上游 X-Served-By 响应头返回的实际服务模型（与当前请求模型不一致时记录）
+	ServedByModel   string `json:"served_by_model,omitempty"`
+	OriginModelName string `json:"origin_model_name,omitempty"`
 	// Duration 客户端请求的时长（秒）；-1 智能时长；0 未指定（省略）
 	Duration int `json:"duration,omitempty"`
 }
@@ -230,6 +232,11 @@ func InitTask(platform constant.TaskPlatform, relayInfo *commonRelay.RelayInfo) 
 		}
 		if relayInfo.OriginModelName != "" {
 			properties.OriginModelName = relayInfo.OriginModelName
+		}
+		if relayInfo.ServedByModel != "" &&
+			relayInfo.ServedByModel != relayInfo.OriginModelName &&
+			relayInfo.ServedByModel != relayInfo.UpstreamModelName {
+			properties.ServedByModel = relayInfo.ServedByModel
 		}
 	}
 

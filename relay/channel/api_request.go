@@ -590,6 +590,8 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	if upID := resp.Header.Get(common2.RequestIdKey); upID != "" {
 		c.Set(common2.UpstreamRequestIdKey, upID)
 	}
+	// 记录上游返回的实际服务模型（与当前请求模型不一致时由 SetServedByModel 过滤）
+	info.SetServedByModel(resp.Header.Get(common2.UpstreamServedByHeader))
 
 	_ = req.Body.Close()
 	_ = c.Request.Body.Close()

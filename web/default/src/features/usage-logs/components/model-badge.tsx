@@ -30,6 +30,7 @@ import { StatusBadge } from '@/components/status-badge'
 interface ModelBadgeProps {
   modelName: string
   actualModel?: string
+  servedByModel?: string
   className?: string
 }
 
@@ -125,7 +126,7 @@ function ModelBadgeContent(props: ModelBadgeProps) {
 export function ModelBadge(props: ModelBadgeProps) {
   const { t } = useTranslation()
 
-  if (!props.actualModel) {
+  if (!props.actualModel && !props.servedByModel) {
     return <ModelBadgeContent {...props} />
   }
 
@@ -149,14 +150,26 @@ export function ModelBadge(props: ModelBadgeProps) {
               {props.modelName}
             </span>
           </div>
-          <div className='flex items-start justify-between gap-3'>
-            <span className='text-muted-foreground text-xs'>
-              {t('Actual Model:')}
-            </span>
-            <span className='truncate font-mono text-xs font-medium'>
-              {props.actualModel}
-            </span>
-          </div>
+          {props.actualModel && (
+            <div className='flex items-start justify-between gap-3'>
+              <span className='text-muted-foreground text-xs'>
+                {t('Actual Model:')}
+              </span>
+              <span className='truncate font-mono text-xs font-medium'>
+                {props.actualModel}
+              </span>
+            </div>
+          )}
+          {props.servedByModel && (
+            <div className='flex items-start justify-between gap-3'>
+              <span className='text-muted-foreground text-xs'>
+                {t('Upstream Model:')}
+              </span>
+              <span className='truncate font-mono text-xs font-medium'>
+                {props.servedByModel}
+              </span>
+            </div>
+          )}
         </div>
       </PopoverContent>
     </Popover>

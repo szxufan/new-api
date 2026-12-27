@@ -63,10 +63,12 @@ func formatUserLogs(logs []*Log, startIdx int) {
 			delete(otherMap, "admin_info")
 			// delete(otherMap, "reject_reason")
 			delete(otherMap, "stream_status")
-			// Remove model mapping info — non-admin users should not see
-			// the upstream (actual) model name that the request was routed to.
+			// Remove model mapping / upstream served model info — non-admin users
+			// should not see the upstream (actual/served) model names that the
+			// request was routed to.
 			delete(otherMap, "is_model_mapped")
 			delete(otherMap, "upstream_model_name")
+			delete(otherMap, "served_by_model")
 			// 重试信息仅管理员可见
 			delete(otherMap, "retry_count")
 			delete(otherMap, "retry_duration_ms")

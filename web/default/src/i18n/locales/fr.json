@@ -4853,6 +4853,8 @@
     "Upstream metadata that already states a limit is adopted directly, and the corresponding search is skipped.": "Les métadonnées amont indiquant déjà une limite sont reprises directement et la recherche correspondante est ignorée.",
     "Upstream metadata unavailable": "Métadonnées amont indisponibles",
     "Upstream model": "Modèle amont",
+    "Upstream Model": "Modèle amont",
+    "Upstream Model:": "Modèle amont :",
     "Upstream Model Detection Settings": "Paramètres de détection des modèles en amont",
     "Upstream model metadata": "Métadonnées du modèle amont",
     "Upstream Model Update Check": "Vérification des mises à jour des modèles en amont",

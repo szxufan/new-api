@@ -380,6 +380,7 @@ export function useCommonLogsColumns(isAdmin: boolean): ColumnDef<UsageLog>[] {
             <ModelBadge
               modelName={modelInfo.name}
               actualModel={isAdmin ? modelInfo.actualModel : undefined}
+              servedByModel={isAdmin ? modelInfo.servedByModel : undefined}
             />
           </div>
         )

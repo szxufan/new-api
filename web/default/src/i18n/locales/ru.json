@@ -4853,6 +4853,8 @@
     "Upstream metadata that already states a limit is adopted directly, and the corresponding search is skipped.": "Если метаданные источника уже указывают предел, он принимается напрямую, а соответствующий поиск пропускается.",
     "Upstream metadata unavailable": "Метаданные источника недоступны",
     "Upstream model": "Модель источника",
+    "Upstream Model": "Модель источника",
+    "Upstream Model:": "Модель источника:",
     "Upstream Model Detection Settings": "Настройки обнаружения моделей провайдера",
     "Upstream model metadata": "Метаданные модели источника",
     "Upstream Model Update Check": "Проверка обновлений моделей провайдера",

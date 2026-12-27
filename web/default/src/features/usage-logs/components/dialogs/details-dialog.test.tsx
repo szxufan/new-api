@@ -89,3 +89,53 @@ describe('DetailsDialog billing breakdown with channel price factors', () => {
     expect(screen.queryByText('Input Factor')).toBeNull()
   })
 })
+
+describe('DetailsDialog upstream served model (X-Served-By)', () => {
+  it('shows upstream model row alongside model mapping for admin', () => {
+    renderDialog({
+      is_model_mapped: true,
+      upstream_model_name: 'gpt-4o-2024-08-06',
+      served_by_model: 'gpt-4o-2024-11-20',
+    })
+
+    expect(screen.getByText('Model Mapping')).toBeInTheDocument()
+    expect(screen.getByText('Actual Model')).toBeInTheDocument()
+    expect(screen.getByText('gpt-4o-2024-08-06')).toBeInTheDocument()
+    expect(screen.getByText('Upstream Model')).toBeInTheDocument()
+    expect(screen.getByText('gpt-4o-2024-11-20')).toBeInTheDocument()
+  })
+
+  it('shows upstream model section even without model mapping', () => {
+    renderDialog({ served_by_model: 'gpt-4o-2024-11-20' })
+
+    expect(screen.getByText('Model Mapping')).toBeInTheDocument()
+    expect(screen.getByText('Upstream Model')).toBeInTheDocument()
+    expect(screen.getByText('gpt-4o-2024-11-20')).toBeInTheDocument()
+    expect(screen.queryByText('Actual Model')).toBeNull()
+  })
+
+  it('does not render duplicate upstream model rows', () => {
+    renderDialog({
+      is_model_mapped: true,
+      upstream_model_name: 'gpt-4o-2024-08-06',
+      served_by_model: 'gpt-4o-2024-08-06',
+    })
+
+    expect(screen.getByText('Model Mapping')).toBeInTheDocument()
+    expect(screen.queryByText('Upstream Model')).toBeNull()
+  })
+
+  it('hides upstream model from non-admin users', () => {
+    render(
+      <DetailsDialog
+        log={makeConsumeLog({ served_by_model: 'gpt-4o-2024-11-20' })}
+        isAdmin={false}
+        open={true}
+        onOpenChange={vi.fn()}
+      />
+    )
+
+    expect(screen.queryByText('Model Mapping')).toBeNull()
+    expect(screen.queryByText('Upstream Model')).toBeNull()
+  })
+})

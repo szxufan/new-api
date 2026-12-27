@@ -201,6 +201,7 @@ export function formatModelName(log: UsageLog): {
   name: string
   isMapped: boolean
   actualModel?: string
+  servedByModel?: string
 } {
   const other = parseLogOther(log.other)
   const isMapped = !!(
@@ -208,11 +209,21 @@ export function formatModelName(log: UsageLog): {
     other?.upstream_model_name &&
     other.upstream_model_name !== ''
   )
+  const actualModel = isMapped ? other.upstream_model_name : undefined
+  const servedBy =
+    typeof other?.served_by_model === 'string'
+      ? other.served_by_model.trim()
+      : undefined
+  const servedByModel =
+    servedBy && servedBy !== log.model_name && servedBy !== actualModel
+      ? servedBy
+      : undefined
 
   return {
     name: log.model_name,
     isMapped,
-    actualModel: isMapped ? other.upstream_model_name : undefined,
+    actualModel,
+    servedByModel,
   }
 }
 

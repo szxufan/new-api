@@ -157,6 +157,42 @@ func TestAppendModelMappingInfo(t *testing.T) {
 	})
 }
 
+func TestGenerateTextOtherInfoIncludesServedByModel(t *testing.T) {
+	t.Parallel()
+
+	ctx := newTestGinContext("")
+	relayInfo := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{
+		ServedByModel: "gpt-4o-2024-11-20",
+	}}
+
+	other := GenerateTextOtherInfo(ctx, relayInfo, 1.0, 1.0, 1.0, 0, 1.0, 0.0, 1.0)
+	assert.Equal(t, "gpt-4o-2024-11-20", other["served_by_model"])
+}
+
+func TestAppendServedByModelInfo(t *testing.T) {
+	t.Parallel()
+
+	other := map[string]interface{}{}
+	AppendServedByModelInfo(&relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{
+		ServedByModel: "gpt-4o-2024-11-20",
+	}}, other)
+	assert.Equal(t, "gpt-4o-2024-11-20", other["served_by_model"])
+
+	// 未捕获到差异模型时不写入
+	other2 := map[string]interface{}{}
+	AppendServedByModelInfo(&relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{}}, other2)
+	assert.NotContains(t, other2, "served_by_model")
+
+	// nil relayInfo / nil other / 未初始化 ChannelMeta 不 panic 也不写入
+	assert.NotPanics(t, func() {
+		AppendServedByModelInfo(nil, map[string]interface{}{})
+		AppendServedByModelInfo(&relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ServedByModel: "gpt-4o-2024-11-20"}}, nil)
+		other3 := map[string]interface{}{}
+		AppendServedByModelInfo(&relaycommon.RelayInfo{}, other3)
+		assert.Empty(t, other3)
+	})
+}
+
 func TestAppendRequestConversionChainFriendlyNames(t *testing.T) {
 	t.Parallel()
 

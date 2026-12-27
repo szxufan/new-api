@@ -366,11 +366,13 @@ func TestInheritBranchModelInfo(t *testing.T) {
 			ChannelId:         43,
 			UpstreamModelName: "gpt-4o-2024-08-06",
 			IsModelMapped:     true,
+			ServedByModel:     "gpt-4o-2024-11-20",
 		},
 	}
 	inheritBranchModelInfo(mainInfo2, branchInfo2)
 	assert.True(t, mainInfo2.IsModelMapped)
 	assert.Equal(t, "gpt-4o-2024-08-06", mainInfo2.UpstreamModelName)
+	assert.Equal(t, "gpt-4o-2024-11-20", mainInfo2.ServedByModel)
 
 	// 分支无 ChannelMeta（未执行到渠道）：不影响主 RelayInfo
 	mainInfo3 := &relaycommon.RelayInfo{OriginModelName: "virtual-auto"}

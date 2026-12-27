@@ -107,6 +107,12 @@ export function TaskDetailsDialog(props: TaskDetailsDialogProps) {
   const isAdmin = props.isAdmin
   const currentUserId = useAuthStore((s) => s.auth.user?.id)
   const { copiedText, copyToClipboard } = useCopyToClipboard({ notify: false })
+  const servedByModel =
+    log.properties?.served_by_model &&
+    log.properties.served_by_model !== log.properties?.origin_model_name &&
+    log.properties.served_by_model !== log.properties?.upstream_model_name
+      ? log.properties.served_by_model
+      : undefined
   const [downloading, setDownloading] = useState(false)
 
   const canDownload = canDownloadTaskResult(log, currentUserId)
@@ -166,6 +172,13 @@ export function TaskDetailsDialog(props: TaskDetailsDialogProps) {
                     </span>
                   </DetailRow>
                 )}
+              {servedByModel && (
+                <DetailRow label={t('Upstream Model')}>
+                  <span className='font-mono text-xs break-all'>
+                    {servedByModel}
+                  </span>
+                </DetailRow>
+              )}
               {(log.properties?.duration ?? 0) > 0 && (
                 <DetailRow label={t('Video Duration')}>
                   <span className='font-mono text-xs tabular-nums'>

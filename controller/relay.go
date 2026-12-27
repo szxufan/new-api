@@ -907,6 +907,7 @@ func recordFinalErrorLog(c *gin.Context, relayInfo *relaycommon.RelayInfo, err *
 	// 与日志记录的渠道不符，此时不写入以免展示错误的映射关系。
 	if relayInfo != nil && relayInfo.ChannelMeta != nil && relayInfo.ChannelId == channelId {
 		service.AppendModelMappingInfo(relayInfo, other)
+		service.AppendServedByModelInfo(relayInfo, other)
 	}
 
 	startTime := common.GetContextKeyTime(c, constant.ContextKeyRequestStartTime)

@@ -4853,6 +4853,8 @@
     "Upstream metadata that already states a limit is adopted directly, and the corresponding search is skipped.": "上游元数据已给出上限时直接采用，并跳过对应的搜索。",
     "Upstream metadata unavailable": "上游元数据不可用",
     "Upstream model": "上游模型",
+    "Upstream Model": "上游模型",
+    "Upstream Model:": "上游模型：",
     "Upstream Model Detection Settings": "检测上游模型设置",
     "Upstream model metadata": "上游模型元数据",
     "Upstream Model Update Check": "上游模型更新检查",

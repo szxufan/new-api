@@ -79,6 +79,8 @@ type ChannelMeta struct {
 	ChannelOtherSettings dto.ChannelOtherSettings
 	UpstreamModelName    string
 	IsModelMapped        bool
+	// ServedByModel 上游 X-Served-By 响应头返回的实际服务模型（与当前请求模型不一致时记录）
+	ServedByModel        string
 	SupportStreamOptions bool // 是否支持流式选项
 	// ModelParserMapping 渠道配置的工具调用降级映射 JSON（{"模型名": "解析模型名"}）
 	ModelParserMapping string
@@ -257,6 +259,23 @@ func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 	if info.Request != nil {
 		info.Request.SetModelName(info.OriginModelName)
 	}
+}
+
+// SetServedByModel 记录上游 X-Served-By 响应头返回的模型名。
+// 与当前请求模型（原始请求模型或模型映射后的上游模型）一致时不记录，避免日志中重复展示。
+func (info *RelayInfo) SetServedByModel(modelName string) {
+	if info == nil || info.ChannelMeta == nil {
+		return
+	}
+	modelName = strings.TrimSpace(modelName)
+	if modelName == "" {
+		return
+	}
+	if modelName == info.OriginModelName || modelName == info.UpstreamModelName {
+		info.ServedByModel = ""
+		return
+	}
+	info.ServedByModel = modelName
 }
 
 func (info *RelayInfo) ToString() string {

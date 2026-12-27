@@ -414,6 +414,12 @@ export function DetailsDialog(props: DetailsDialogProps) {
   const { copiedText, copyToClipboard } = useCopyToClipboard({ notify: false })
   const details = props.log.content ?? ''
   const other = parseLogOther(props.log.other)
+  const servedByModel =
+    other?.served_by_model &&
+    other.served_by_model !== props.log.model_name &&
+    other.served_by_model !== other.upstream_model_name
+      ? other.served_by_model
+      : undefined
   const typeConfig = getLogTypeConfig(props.log.type)
 
   const isViolation = isViolationFeeLog(other)
@@ -924,21 +930,32 @@ export function DetailsDialog(props: DetailsDialogProps) {
               />
             )}
 
-            {/* Model mapping — admin only */}
-            {props.isAdmin && other?.is_model_mapped && other?.upstream_model_name && (
-              <DetailSection label={t('Model Mapping')}>
-                <DetailRow
-                  label={t('Request Model')}
-                  value={props.log.model_name}
-                  mono
-                />
-                <DetailRow
-                  label={t('Actual Model')}
-                  value={other.upstream_model_name}
-                  mono
-                />
-              </DetailSection>
-            )}
+            {/* Model mapping / upstream served model — admin only */}
+            {props.isAdmin &&
+              (servedByModel ||
+                (other?.is_model_mapped && other?.upstream_model_name)) && (
+                <DetailSection label={t('Model Mapping')}>
+                  <DetailRow
+                    label={t('Request Model')}
+                    value={props.log.model_name}
+                    mono
+                  />
+                  {other?.is_model_mapped && other?.upstream_model_name && (
+                    <DetailRow
+                      label={t('Actual Model')}
+                      value={other.upstream_model_name}
+                      mono
+                    />
+                  )}
+                  {servedByModel && (
+                    <DetailRow
+                      label={t('Upstream Model')}
+                      value={servedByModel}
+                      mono
+                    />
+                  )}
+                </DetailSection>
+              )}
 
             {/* Token breakdown (for consume/error types with token data) */}
             {isDisplayableType(props.log.type) && other && (
