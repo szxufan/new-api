@@ -95,6 +95,25 @@ function stepResponse(
           metadata: {
             hints: { context_length: 0, max_output_tokens: 8192 },
             existing: model === 'gpt-4o' ? EXISTING_META : undefined,
+            // 没有精确记录的模型：命中的规则要么只覆盖本模型，要么同时覆盖另一个模型
+            rule:
+              model === 'gpt-rule-solo'
+                ? {
+                    id: 21,
+                    model_name: 'gpt-rule-solo',
+                    name_rule: 1,
+                    matched_models: [model],
+                    only_this: true,
+                  }
+                : model === 'gpt-rule-shared'
+                  ? {
+                      id: 22,
+                      model_name: 'gpt-rule-',
+                      name_rule: 1,
+                      matched_models: [model, 'gpt-rule-other'],
+                      only_this: false,
+                    }
+                  : undefined,
           },
         },
       }
@@ -512,6 +531,7 @@ describe('ChannelCapabilityProbePanel', () => {
         {
           model_name: 'gpt-4o-mini',
           create_if_missing: true,
+          target: 'auto',
           fields: {
             context_length: 100000,
             max_output_tokens: 8192,
@@ -528,26 +548,225 @@ describe('ChannelCapabilityProbePanel', () => {
     expect(invalidate).toHaveBeenCalledWith({ queryKey: modelsQueryKeys.all })
   })
 
-  it('sends create_if_missing false when the switch is turned off', async () => {
+  it('always writes create-or-update without asking', async () => {
     mockUpstream()
     mockedApply.mockResolvedValue({
       success: true,
-      data: { results: [{ model_name: 'gpt-4o-mini', action: 'skipped' }] },
+      data: { results: [{ model_name: 'gpt-4o-mini', action: 'updated' }] },
     })
-    const { invalidate } = renderPanel()
+    renderPanel()
 
-    // Base UI 的 Switch 是 role=switch 的按钮
-    fireEvent.click(screen.getByRole('switch'))
+    // 一键新建或更新：没有需要用户选择的开关
+    expect(screen.queryByRole('switch')).toBeNull()
     await startProbe('Probe 1 model')
     fireEvent.click(
       await screen.findByRole('button', { name: 'Write metadata for 1 model' })
     )
 
-    expect(await screen.findByText('Skipped')).toBeInTheDocument()
-    expect(mockToast.success).toHaveBeenCalledWith('1 skipped')
-    expect(mockedApply.mock.calls[0][1].models[0].create_if_missing).toBe(false)
-    // 被跳过时没有新建或更新，不刷新查询
-    expect(invalidate).not.toHaveBeenCalled()
+    expect(await screen.findByText('Metadata updated')).toBeInTheDocument()
+    expect(mockedApply.mock.calls[0][1].models[0].create_if_missing).toBe(true)
+    expect(
+      screen.getByText(
+        'Create metadata for models without an entry; existing entries are updated only for the probed fields.'
+      )
+    ).toBeInTheDocument()
+  })
+
+  it('updates a rule that only covers the model without asking', async () => {
+    mockUpstream()
+    mockedApply.mockResolvedValue({
+      success: true,
+      data: {
+        results: [
+          { model_name: 'gpt-rule-solo', action: 'updated', target: 'rule' },
+        ],
+      },
+    })
+    renderPanel({ models: ['gpt-rule-solo'] })
+
+    await startProbe('Probe 1 model')
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Write metadata for 1 model' })
+    )
+
+    // 规则只覆盖本模型：等同于精确匹配，不弹选择框
+    expect(
+      screen.queryByText('Update the rule or create a new record?')
+    ).toBeNull()
+    expect(await screen.findByText('Rule updated')).toBeInTheDocument()
+    expect(mockedApply.mock.calls[0][1].models[0]).toMatchObject({
+      model_name: 'gpt-rule-solo',
+      target: 'auto',
+    })
+    expect(mockToast.success).toHaveBeenCalledWith(
+      '1 updated · 1 rules updated'
+    )
+  })
+
+  it('asks whether to update a shared rule or create a new record', async () => {
+    mockUpstream()
+    mockedApply.mockResolvedValue({
+      success: true,
+      data: {
+        results: [
+          { model_name: 'gpt-rule-shared', action: 'updated', target: 'rule' },
+        ],
+      },
+    })
+    renderPanel({ models: ['gpt-rule-shared'] })
+
+    await startProbe('Probe 1 model')
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Write metadata for 1 model' })
+    )
+
+    // 覆盖多个模型的规则：先选择，默认新建，列出规则与覆盖范围，确认前不发送写入
+    const dialog = await screen.findByRole('alertdialog')
+    expect(
+      within(dialog).getByText('Update the rule or create a new record?')
+    ).toBeInTheDocument()
+    expect(within(dialog).getByText('gpt-rule-shared')).toBeInTheDocument()
+    expect(
+      within(dialog).getByText(
+        'Prefix gpt-rule- · Matches 2 models: gpt-rule-shared, gpt-rule-other'
+      )
+    ).toBeInTheDocument()
+    expect(mockedApply).not.toHaveBeenCalled()
+    expect(
+      within(dialog).getByRole('radio', { name: /Create a new record/ })
+    ).toHaveAttribute('aria-checked', 'true')
+
+    fireEvent.click(
+      within(dialog).getByRole('radio', { name: /Update the rule gpt-rule-/ })
+    )
+    fireEvent.click(
+      within(dialog).getByRole('button', { name: 'Write metadata' })
+    )
+
+    expect(await screen.findByText('Rule updated')).toBeInTheDocument()
+    expect(mockedApply.mock.calls[0][1].models[0]).toMatchObject({
+      model_name: 'gpt-rule-shared',
+      target: 'rule',
+    })
+    // 选择会被记住：再次从行内写入不再询问
+    fireEvent.click(
+      within(dataRows()[0]).getByRole('button', { name: 'Write metadata' })
+    )
+    await waitFor(() => expect(mockedApply).toHaveBeenCalledTimes(2))
+    expect(mockedApply.mock.calls[1][1].models[0]).toMatchObject({
+      target: 'rule',
+    })
+    expect(
+      screen.queryByText('Update the rule or create a new record?')
+    ).toBeNull()
+  })
+
+  it('creates a new record when the shared-rule choice is left on the default', async () => {
+    mockUpstream()
+    mockedApply.mockResolvedValue({
+      success: true,
+      data: {
+        results: [
+          { model_name: 'gpt-rule-shared', action: 'created', target: 'exact' },
+        ],
+      },
+    })
+    renderPanel({ models: ['gpt-rule-shared'] })
+
+    await startProbe('Probe 1 model')
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Write metadata for 1 model' })
+    )
+
+    const dialog = await screen.findByRole('alertdialog')
+    fireEvent.click(
+      within(dialog).getByRole('button', { name: 'Write metadata' })
+    )
+
+    expect(await screen.findByText('Metadata created')).toBeInTheDocument()
+    expect(mockedApply.mock.calls[0][1].models[0]).toMatchObject({
+      model_name: 'gpt-rule-shared',
+      target: 'exact',
+    })
+  })
+
+  it('writes the whole batch when only some models need a rule choice', async () => {
+    mockUpstream()
+    mockedApply.mockResolvedValue({
+      success: true,
+      data: {
+        results: [
+          { model_name: 'gpt-4o', action: 'updated', target: 'exact' },
+          { model_name: 'gpt-rule-shared', action: 'created', target: 'exact' },
+        ],
+      },
+    })
+    renderPanel({ models: ['gpt-4o', 'gpt-rule-shared'] })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Select all' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Probe 2 models' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Start probe' }))
+    await waitFor(() => expect(screen.getAllByText('Done')).toHaveLength(2))
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Write metadata for 2 models' })
+    )
+    // 只有命中多模型规则的模型需要选择，弹窗不包含已有精确记录的模型
+    const dialog = await screen.findByRole('alertdialog')
+    expect(within(dialog).getByText('gpt-rule-shared')).toBeInTheDocument()
+    expect(within(dialog).queryByText('gpt-4o')).toBeNull()
+
+    fireEvent.click(
+      within(dialog).getByRole('button', { name: 'Write metadata' })
+    )
+
+    await waitFor(() => expect(mockedApply).toHaveBeenCalledTimes(1))
+    const payloads = mockedApply.mock.calls[0][1].models
+    expect(payloads).toHaveLength(2)
+    expect(payloads[0]).toMatchObject({ model_name: 'gpt-4o', target: 'auto' })
+    expect(payloads[1]).toMatchObject({
+      model_name: 'gpt-rule-shared',
+      target: 'exact',
+    })
+  })
+
+  it('asks again after a new probe run', async () => {
+    mockUpstream()
+    mockedApply.mockResolvedValue({
+      success: true,
+      data: {
+        results: [
+          { model_name: 'gpt-rule-shared', action: 'updated', target: 'rule' },
+        ],
+      },
+    })
+    renderPanel({ models: ['gpt-rule-shared'] })
+
+    await startProbe('Probe 1 model')
+    await screen.findByText('Done')
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Write metadata for 1 model' })
+    )
+    let dialog = await screen.findByRole('alertdialog')
+    fireEvent.click(
+      within(dialog).getByRole('radio', { name: /Update the rule gpt-rule-/ })
+    )
+    fireEvent.click(
+      within(dialog).getByRole('button', { name: 'Write metadata' })
+    )
+    await waitFor(() => expect(mockedApply).toHaveBeenCalledTimes(1))
+
+    // 重新探测会清空之前的选择，写入前重新询问
+    await startProbe('Probe 1 model')
+    await screen.findByText('Done')
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Write metadata for 1 model' })
+    )
+    dialog = await screen.findByRole('alertdialog')
+    expect(
+      within(dialog).getByRole('radio', { name: /Create a new record/ })
+    ).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
   })
 
   it('writes a single model from its row', async () => {

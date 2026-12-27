@@ -25,8 +25,12 @@ import type {
 import {
   CAPABILITY_PROBE_ITEMS,
   buildCapabilityApplyModel,
+  capabilityWriteTarget,
+  describeApplyResults,
   loadCapabilityProbeItems,
   probeModelCapabilities,
+  ruleCoverageLabel,
+  ruleLabel,
   saveCapabilityProbeItems,
   searchContextLimit,
   snapNice,
@@ -510,9 +514,10 @@ describe('buildCapabilityApplyModel', () => {
       endpointsError: null,
       upstreamModel: 'upstream',
     }
-    expect(buildCapabilityApplyModel('m', result, true)).toEqual({
+    expect(buildCapabilityApplyModel('m', result)).toEqual({
       model_name: 'm',
       create_if_missing: true,
+      target: 'auto',
       fields: {
         context_length: 128000,
         support_image_input: false,
@@ -521,28 +526,135 @@ describe('buildCapabilityApplyModel', () => {
     })
   })
 
-  it('writes an empty list when the model rejects reasoning_effort', () => {
-    const model = buildCapabilityApplyModel(
-      'm',
-      {
-        reasoning: {
-          levels: [],
-          options: [],
-          confidence: 'none',
-        },
-      },
-      false
-    )
-    expect(model).toEqual({
+  it('passes the chosen write target through and always allows creating', () => {
+    const result = {
+      reasoning: { levels: [], options: [], confidence: 'none' as const },
+    }
+    expect(buildCapabilityApplyModel('m', result)).toEqual({
       model_name: 'm',
-      create_if_missing: false,
+      create_if_missing: true,
+      target: 'auto',
       fields: { reasoning_options: [] },
+    })
+    expect(buildCapabilityApplyModel('m', result, 'rule')).toMatchObject({
+      target: 'rule',
+      create_if_missing: true,
+    })
+    expect(buildCapabilityApplyModel('m', result, 'exact')).toMatchObject({
+      target: 'exact',
     })
   })
 
   it('returns null when nothing can be written', () => {
-    expect(buildCapabilityApplyModel('m', undefined, true)).toBeNull()
-    expect(buildCapabilityApplyModel('m', { metadata: null }, true)).toBeNull()
+    expect(buildCapabilityApplyModel('m', undefined)).toBeNull()
+    expect(buildCapabilityApplyModel('m', { metadata: null })).toBeNull()
+  })
+})
+
+describe('capabilityWriteTarget', () => {
+  const rule = (onlyThis: boolean) => ({
+    id: 7,
+    model_name: 'gpt-',
+    name_rule: 1,
+    matched_models: onlyThis ? ['gpt-a'] : ['gpt-a', 'gpt-b'],
+    only_this: onlyThis,
+  })
+
+  it('prefers the exact record, then a rule that only covers this model', () => {
+    // 元数据还没探测出来：不做判断
+    expect(capabilityWriteTarget({ metadata: null })).toBeNull()
+    expect(capabilityWriteTarget(undefined)).toBeNull()
+    expect(
+      capabilityWriteTarget({
+        metadata: { hints: { context_length: 0, max_output_tokens: 0 } },
+      })
+    ).toBe('create')
+    expect(
+      capabilityWriteTarget({
+        metadata: {
+          hints: { context_length: 0, max_output_tokens: 0 },
+          rule: rule(true),
+        },
+      })
+    ).toBe('rule')
+    // 覆盖多个模型的规则需要用户选择
+    expect(
+      capabilityWriteTarget({
+        metadata: {
+          hints: { context_length: 0, max_output_tokens: 0 },
+          rule: rule(false),
+        },
+      })
+    ).toBe('choice')
+    expect(
+      capabilityWriteTarget({
+        metadata: {
+          hints: { context_length: 0, max_output_tokens: 0 },
+          existing: {
+            id: 1,
+            context_length: 0,
+            max_output_tokens: 0,
+            support_image_input: false,
+            support_video_input: false,
+            reasoning_options: [],
+            endpoints: [],
+            status: 1,
+            sync_official: 1,
+          },
+          rule: rule(false),
+        },
+      })
+    ).toBe('exact')
+  })
+
+  it('labels the rule kind and its coverage', () => {
+    const t = (key: string) => key
+    expect(ruleLabel(rule(true), t)).toBe('Prefix gpt-')
+    expect(ruleLabel({ ...rule(true), name_rule: 3 }, t)).toBe('Suffix gpt-')
+    expect(ruleLabel({ ...rule(true), name_rule: 2 }, t)).toBe('Contains gpt-')
+    expect(
+      ruleCoverageLabel(
+        rule(false),
+        (key, options) => `${key}|${JSON.stringify(options)}`
+      )
+    ).toBe(
+      'Matches {{count}} models: {{models}}|{"count":2,"models":"gpt-a, gpt-b"}'
+    )
+  })
+})
+
+describe('describeApplyResults', () => {
+  it('counts rule updates separately from record updates', () => {
+    const t = (key: string, options?: Record<string, unknown>) =>
+      options ? `${key}|${options.count}` : key
+    expect(
+      describeApplyResults(
+        [
+          { model_name: 'a', action: 'updated', target: 'rule' },
+          { model_name: 'b', action: 'updated', target: 'exact' },
+          { model_name: 'c', action: 'created', target: 'exact' },
+          { model_name: 'd', action: 'error', target: 'rule' },
+        ],
+        t
+      )
+    ).toBe(
+      '{{count}} created|1 · {{count}} updated|2 · {{count}} rules updated|1 · {{count}} failed|1'
+    )
+    expect(describeApplyResults([], t)).toBe('')
+  })
+
+  it('does not count an unchanged rule as updated', () => {
+    const t = (key: string, options?: Record<string, unknown>) =>
+      options ? `${key}|${options.count}` : key
+    expect(
+      describeApplyResults(
+        [
+          { model_name: 'a', action: 'unchanged', target: 'rule' },
+          { model_name: 'b', action: 'unchanged', target: 'exact' },
+        ],
+        t
+      )
+    ).toBe('{{count}} unchanged|2')
   })
 })
 

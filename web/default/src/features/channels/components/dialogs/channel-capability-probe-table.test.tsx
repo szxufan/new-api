@@ -304,6 +304,84 @@ describe('ChannelCapabilityProbeTable', () => {
     ).not.toBeInTheDocument()
   })
 
+  it('shows the matched rule when there is no exact record', () => {
+    const hints = { context_length: 0, max_output_tokens: 0 }
+    const { rows } = renderTable({
+      models: ['gpt-solo', 'gpt-a', 'gpt-b'],
+      entries: {
+        'gpt-solo': {
+          state: 'done',
+          result: doneResult({
+            metadata: {
+              hints,
+              rule: {
+                id: 1,
+                model_name: 'gpt-solo',
+                name_rule: 1,
+                matched_models: ['gpt-solo'],
+                only_this: true,
+              },
+            },
+          }),
+        },
+        'gpt-a': {
+          state: 'done',
+          result: doneResult({
+            metadata: {
+              hints,
+              rule: {
+                id: 2,
+                model_name: 'gpt-',
+                name_rule: 1,
+                matched_models: ['gpt-a', 'gpt-b'],
+                only_this: false,
+              },
+            },
+          }),
+        },
+        'gpt-b': {
+          state: 'done',
+          result: doneResult({
+            metadata: {
+              hints,
+              rule: {
+                id: 2,
+                model_name: 'gpt-',
+                name_rule: 1,
+                matched_models: ['gpt-a', 'gpt-b'],
+                only_this: false,
+              },
+            },
+          }),
+        },
+      },
+      applyResults: {
+        'gpt-b': { model_name: 'gpt-b', action: 'updated', target: 'rule' },
+      },
+    })
+
+    const [solo, shared, updatedRule] = rows()
+    // 没有精确记录：徽标显示命中的规则，悬停说明覆盖范围与写入方式
+    const soloBadge = within(solo).getByText('Prefix gpt-solo')
+    expect(soloBadge).toBeInTheDocument()
+    // 徽标文案在内层 span，title 挂在 StatusBadge 根节点上
+    expect(soloBadge.parentElement).toHaveAttribute(
+      'title',
+      'Only matches this model; writing updates this rule.'
+    )
+    expect(within(solo).queryByText('No metadata yet')).toBeNull()
+    const sharedBadge = within(shared).getByText('Prefix gpt-')
+    expect(sharedBadge.parentElement).toHaveAttribute(
+      'title',
+      'Matches {{count}} models: {{models}} You will choose whether to update the rule or create a new record when writing.'
+    )
+    // 更新规则后的结果与更新精确记录区分开
+    expect(within(updatedRule).getByText('Rule updated')).toBeInTheDocument()
+    expect(
+      within(updatedRule).queryByText('Metadata updated')
+    ).not.toBeInTheDocument()
+  })
+
   it('labels reasoning evidence and inconclusive endpoints', () => {
     const { rows } = renderTable({
       models: ['none', 'uncertain'],

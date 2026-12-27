@@ -41,10 +41,20 @@ type channelCapabilityApplyField struct {
 }
 
 type channelCapabilityApplyModel struct {
-	ModelName       string                      `json:"model_name"`
-	CreateIfMissing bool                        `json:"create_if_missing"`
-	Fields          channelCapabilityApplyField `json:"fields"`
+	ModelName       string `json:"model_name"`
+	CreateIfMissing bool   `json:"create_if_missing"`
+	// 写入目标：auto（默认）= 精确记录 > 只覆盖本模型的规则 > 新建精确记录；
+	// rule = 更新实际生效的规则（没有则报错）；exact = 只写精确记录（没有则按 create_if_missing 新建）
+	Target string                      `json:"target,omitempty"`
+	Fields channelCapabilityApplyField `json:"fields"`
 }
+
+// 写入目标
+const (
+	capabilityApplyTargetAuto  = "auto"
+	capabilityApplyTargetRule  = "rule"
+	capabilityApplyTargetExact = "exact"
+)
 
 type channelCapabilityApplyRequest struct {
 	Models []channelCapabilityApplyModel `json:"models"`
@@ -56,15 +66,17 @@ type capabilityFieldChange struct {
 }
 
 type channelCapabilityApplyResult struct {
-	ModelName string                           `json:"model_name"`
-	Action    string                           `json:"action"`
-	ID        int                              `json:"id,omitempty"`
-	Message   string                           `json:"message,omitempty"`
-	Changes   map[string]capabilityFieldChange `json:"changes,omitempty"`
+	ModelName string `json:"model_name"`
+	Action    string `json:"action"`
+	ID        int    `json:"id,omitempty"`
+	// 实际写入的是精确记录还是规则记录
+	Target  string                           `json:"target,omitempty"`
+	Message string                           `json:"message,omitempty"`
+	Changes map[string]capabilityFieldChange `json:"changes,omitempty"`
 }
 
 // ApplyChannelCapabilityProbe 把探测结果写入模型元数据：已存在的记录只更新传入的字段，
-// 不存在的记录按需新建。
+// 不存在的记录按需新建，或按 target 更新实际生效的非精确规则。
 func ApplyChannelCapabilityProbe(c *gin.Context) {
 	channelId, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
@@ -114,13 +126,39 @@ func applyCapabilityFields(channel *model.Channel, item channelCapabilityApplyMo
 		return channelCapabilityApplyResult{ModelName: name, Action: capabilityApplyError, Message: err.Error()}
 	}
 
+	target := strings.TrimSpace(item.Target)
+	if target == "" {
+		target = capabilityApplyTargetAuto
+	}
+	if !slices.Contains([]string{capabilityApplyTargetAuto, capabilityApplyTargetRule, capabilityApplyTargetExact}, target) {
+		return channelCapabilityApplyResult{ModelName: name, Action: capabilityApplyError, Message: "target must be auto, rule or exact"}
+	}
+
 	existing, err := model.GetModelMetaByName(name)
 	if err != nil {
 		return channelCapabilityApplyResult{ModelName: name, Action: capabilityApplyError, Message: err.Error()}
 	}
 	if existing != nil {
-		return updateCapabilityFields(channel, existing, item.Fields)
+		return updateCapabilityFields(channel, existing, item.Fields, capabilityApplyTargetExact, name)
 	}
+	if target == capabilityApplyTargetExact {
+		return createOrSkipCapabilityMeta(channel, item, name)
+	}
+	// 没有精确记录：规则只覆盖本模型时等同于精确匹配，直接更新规则；覆盖多个模型时只有明确指定 rule 才更新
+	rule, matched, err := model.GetEffectiveModelRule(name)
+	if err != nil {
+		return channelCapabilityApplyResult{ModelName: name, Action: capabilityApplyError, Message: err.Error()}
+	}
+	if rule != nil && (target == capabilityApplyTargetRule || len(matched) <= 1) {
+		return updateCapabilityFields(channel, rule, item.Fields, capabilityApplyTargetRule, name)
+	}
+	if target == capabilityApplyTargetRule {
+		return channelCapabilityApplyResult{ModelName: name, Action: capabilityApplyError, Message: "no matching rule"}
+	}
+	return createOrSkipCapabilityMeta(channel, item, name)
+}
+
+func createOrSkipCapabilityMeta(channel *model.Channel, item channelCapabilityApplyModel, name string) channelCapabilityApplyResult {
 	if !item.CreateIfMissing {
 		return channelCapabilityApplyResult{ModelName: name, Action: capabilityApplySkipped, Message: "model metadata does not exist"}
 	}
@@ -144,10 +182,11 @@ func validateCapabilityApplyFields(fields channelCapabilityApplyField) error {
 	return nil
 }
 
-// updateCapabilityFields 只写入传入的字段；全部与现值相同时返回 unchanged
-func updateCapabilityFields(channel *model.Channel, existing *model.Model, fields channelCapabilityApplyField) channelCapabilityApplyResult {
+// updateCapabilityFields 只写入传入的字段；全部与现值相同时返回 unchanged。
+// resultName 是结果里回报的模型名：更新规则记录时仍用被探测的模型名，前端才能对应到表格行
+func updateCapabilityFields(channel *model.Channel, existing *model.Model, fields channelCapabilityApplyField, target, resultName string) channelCapabilityApplyResult {
 	failure := func(message string) channelCapabilityApplyResult {
-		return channelCapabilityApplyResult{ModelName: existing.ModelName, Action: capabilityApplyError, Message: message}
+		return channelCapabilityApplyResult{ModelName: resultName, Target: target, Action: capabilityApplyError, Message: message}
 	}
 	updates := map[string]any{}
 	changes := map[string]capabilityFieldChange{}
@@ -176,7 +215,8 @@ func updateCapabilityFields(channel *model.Channel, existing *model.Model, field
 		}
 	}
 	if fields.Endpoints != nil {
-		merged, keys, err := mergeEndpointConfig(existing.Endpoints, *fields.Endpoints, channel.Type, nameForEndpointInference(existing))
+		// 更新规则记录时也按被探测的模型名推断原生端点，规则文本（如 "gpt-"）不代表具体模型类型
+		merged, keys, err := mergeEndpointConfig(existing.Endpoints, *fields.Endpoints, channel.Type, resultName)
 		if err != nil {
 			return failure(err.Error())
 		}
@@ -185,18 +225,13 @@ func updateCapabilityFields(channel *model.Channel, existing *model.Model, field
 		}
 	}
 	if len(updates) == 0 {
-		return channelCapabilityApplyResult{ModelName: existing.ModelName, Action: capabilityApplyUnchanged, ID: existing.Id}
+		return channelCapabilityApplyResult{ModelName: resultName, Target: target, Action: capabilityApplyUnchanged, ID: existing.Id}
 	}
 	updates["updated_time"] = common.GetTimestamp()
 	if err := model.DB.Model(&model.Model{}).Where("id = ?", existing.Id).Updates(updates).Error; err != nil {
 		return failure(err.Error())
 	}
-	return channelCapabilityApplyResult{ModelName: existing.ModelName, Action: capabilityApplyUpdated, ID: existing.Id, Changes: changes}
-}
-
-// nameForEndpointInference 返回用于渠道原生端点推断的模型名（精确规则即记录名）
-func nameForEndpointInference(meta *model.Model) string {
-	return meta.ModelName
+	return channelCapabilityApplyResult{ModelName: resultName, Target: target, Action: capabilityApplyUpdated, ID: existing.Id, Changes: changes}
 }
 
 // createCapabilityMeta 新建精确匹配的元数据记录，只填入探测得到的字段
@@ -252,7 +287,7 @@ func createCapabilityMeta(channel *model.Channel, name string, fields channelCap
 	if err := meta.Insert(); err != nil {
 		return failure(err.Error())
 	}
-	return channelCapabilityApplyResult{ModelName: name, Action: capabilityApplyCreated, ID: meta.Id, Changes: changes}
+	return channelCapabilityApplyResult{ModelName: name, Target: capabilityApplyTargetExact, Action: capabilityApplyCreated, ID: meta.Id, Changes: changes}
 }
 
 // parseReasoningOptions 解析元数据里存储的推理等级列表（非法或为空时返回空列表）

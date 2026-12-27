@@ -34,7 +34,7 @@ import {
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Label } from '@/components/ui/label'
-import { Switch } from '@/components/ui/switch'
+import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { MultiSelect } from '@/components/multi-select'
 import { modelsQueryKeys } from '@/features/models/lib/query-keys'
 import { applyChannelCapability, probeChannelCapability } from '../../api'
@@ -44,11 +44,14 @@ import {
   CAPABILITY_PROBE_ITEM_LABELS,
   COSTED_PROBE_ENDPOINT_TYPES,
   buildCapabilityApplyModel,
+  capabilityWriteTarget,
   cancelPendingCapabilityEntries,
   createPendingCapabilityEntries,
   describeApplyResults,
   loadCapabilityProbeItems,
   probeModelCapabilities,
+  ruleCoverageLabel,
+  ruleLabel,
   saveCapabilityProbeItems,
   type CapabilityEntries,
   type CapabilityModelEntry,
@@ -62,6 +65,8 @@ import {
 import type {
   ChannelCapabilityApplyModel,
   ChannelCapabilityApplyResult,
+  ChannelCapabilityApplyTarget,
+  ChannelCapabilityMatchedRule,
 } from '../../types'
 import { ChannelCapabilityProbeDetails } from './channel-capability-probe-details'
 import { ChannelCapabilityProbeTable } from './channel-capability-probe-table'
@@ -186,9 +191,134 @@ function ProbeConfirmDialog({
   )
 }
 
+// 用户对「覆盖多个模型的规则」的选择：更新规则还是新建精确记录
+type RuleChoice = Exclude<ChannelCapabilityApplyTarget, 'auto'>
+
+/**
+ * 写入前的选择：模型没有精确记录、命中的规则又覆盖多个模型时，
+ * 由用户决定是更新这条规则（影响它覆盖的全部模型）还是只为这个模型新建精确记录。
+ */
+function RuleTargetDialog({
+  models,
+  entries,
+  onConfirm,
+  onOpenChange,
+}: {
+  // 需要选择的模型
+  models: string[]
+  entries: CapabilityEntries
+  onConfirm: (choices: Record<string, RuleChoice>) => void
+  onOpenChange: () => void
+}) {
+  const { t } = useTranslation()
+  const [choices, setChoices] = useState<Record<string, RuleChoice>>({})
+  const ruleOf = (model: string): ChannelCapabilityMatchedRule | undefined => {
+    const entry = entries[model]
+    if (!entry || !('result' in entry)) return undefined
+    return entry.result.metadata?.rule
+  }
+  const confirm = () => {
+    const resolved: Record<string, RuleChoice> = {}
+    for (const model of models) resolved[model] = choices[model] ?? 'exact'
+    onConfirm(resolved)
+  }
+  return (
+    <AlertDialog open onOpenChange={onOpenChange}>
+      <AlertDialogContent className='max-h-[85vh] overflow-y-auto sm:max-w-lg'>
+        <AlertDialogHeader>
+          <AlertDialogTitle>
+            {t('Update the rule or create a new record?')}
+          </AlertDialogTitle>
+          <AlertDialogDescription
+            render={<div className='space-y-2 text-sm' />}
+          >
+            <p>
+              {t(
+                'These models have no exact metadata record and are covered by a rule that matches several models. Updating the rule changes every model it covers; a new record only affects the probed model.'
+              )}
+            </p>
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <div className='flex flex-col gap-4'>
+          {models.map((model) => {
+            const rule = ruleOf(model)
+            return (
+              <div key={model} className='flex flex-col gap-2'>
+                <span className='font-medium break-all'>{model}</span>
+                {rule && (
+                  <span className='text-muted-foreground text-xs'>
+                    {ruleLabel(rule, t)} · {ruleCoverageLabel(rule, t)}
+                  </span>
+                )}
+                <RadioGroup
+                  value={choices[model] ?? 'exact'}
+                  onValueChange={(value) =>
+                    setChoices((prev) => ({
+                      ...prev,
+                      [model]: value === 'rule' ? 'rule' : 'exact',
+                    }))
+                  }
+                  className='flex flex-col gap-2'
+                >
+                  <div className='flex items-start gap-2'>
+                    <RadioGroupItem
+                      value='exact'
+                      id={`capability-rule-exact-${model}`}
+                      className='mt-0.5'
+                    />
+                    <Label
+                      htmlFor={`capability-rule-exact-${model}`}
+                      className='flex cursor-pointer flex-col font-normal'
+                    >
+                      {t('Create a new record for this model')}
+                      <span className='text-muted-foreground text-xs'>
+                        {t(
+                          'The rule and the other models it covers stay unchanged.'
+                        )}
+                      </span>
+                    </Label>
+                  </div>
+                  <div className='flex items-start gap-2'>
+                    <RadioGroupItem
+                      value='rule'
+                      id={`capability-rule-update-${model}`}
+                      className='mt-0.5'
+                    />
+                    <Label
+                      htmlFor={`capability-rule-update-${model}`}
+                      className='flex cursor-pointer flex-col font-normal'
+                    >
+                      {rule &&
+                        t('Update the rule {{rule}}', {
+                          rule: rule.model_name,
+                        })}
+                      <span className='text-muted-foreground text-xs'>
+                        {t(
+                          'The probed fields of every model covered by this rule change together.'
+                        )}
+                      </span>
+                    </Label>
+                  </div>
+                </RadioGroup>
+              </div>
+            )
+          })}
+        </div>
+        <AlertDialogFooter>
+          <AlertDialogCancel>{t('Cancel')}</AlertDialogCancel>
+          <AlertDialogAction onClick={confirm}>
+            {t('Write metadata')}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  )
+}
+
 /**
  * 能力探测：多选模型后依次执行勾选的探测项，以表格展示结果与来源，
- * 并可一键把有结论的字段新建或更新到模型元数据。
+ * 并可一键把有结论的字段新建或更新到模型元数据（没有精确记录但命中只覆盖本模型的规则时更新该规则，
+ * 命中覆盖多个模型的规则时先让用户选择）。
  */
 export function ChannelCapabilityProbePanel(
   props: ChannelCapabilityProbePanelProps
@@ -201,7 +331,6 @@ export function ChannelCapabilityProbePanel(
   const [selectedItems, setSelectedItems] = useState<CapabilityProbeItem[]>(
     loadCapabilityProbeItems
   )
-  const [createIfMissing, setCreateIfMissing] = useState(true)
   const [runModels, setRunModels] = useState<string[]>([])
   const [entries, setEntries] = useState<CapabilityEntries>({})
   const [currentModel, setCurrentModel] = useState<string | null>(null)
@@ -215,6 +344,13 @@ export function ChannelCapabilityProbePanel(
   const [details, setDetails] = useState<{
     model: string
     entry: CapabilityModelEntry
+  } | null>(null)
+  // 用户对覆盖多个模型的规则做出的选择（更新规则 / 新建精确记录）
+  const [ruleChoices, setRuleChoices] = useState<Record<string, RuleChoice>>({})
+  // 非空时显示选择对话框；models 是本次要写入的全部模型（含不需要选择的），undecided 是其中需要选择的
+  const [pendingRule, setPendingRule] = useState<{
+    models: string[]
+    undecided: string[]
   } | null>(null)
   const { isRunning, start, cancel, isCurrent, finish } = useDetailedTestRun(
     props.onRunningChange
@@ -294,6 +430,8 @@ export function ChannelCapabilityProbePanel(
     setRunModels(models)
     setEntries(createPendingCapabilityEntries(models))
     setApplyResults({})
+    // 重新探测后规则可能变化，之前的选择不再适用
+    setRuleChoices({})
     try {
       await runModelComparison(
         models,
@@ -367,21 +505,23 @@ export function ChannelCapabilityProbePanel(
     () =>
       runModels.filter((model) => {
         const entry = entries[model]
-        return (
-          entry?.state === 'done' &&
-          buildCapabilityApplyModel(model, entry.result, createIfMissing)
-        )
+        if (entry?.state !== 'done') return false
+        return buildCapabilityApplyModel(model, entry.result) !== null
       }),
-    [runModels, entries, createIfMissing]
+    [runModels, entries]
   )
 
   const applyModels = useCallback(
-    async (models: string[]) => {
+    async (models: string[], choices: Record<string, RuleChoice>) => {
       const payloads = models
         .map((model) => {
           const entry = entries[model]
           return entry?.state === 'done'
-            ? buildCapabilityApplyModel(model, entry.result, createIfMissing)
+            ? buildCapabilityApplyModel(
+                model,
+                entry.result,
+                choices[model] ?? 'auto'
+              )
             : null
         })
         .filter(
@@ -426,7 +566,27 @@ export function ChannelCapabilityProbePanel(
         setApplying(false)
       }
     },
-    [props.channelId, entries, createIfMissing, queryClient, t]
+    [props.channelId, entries, queryClient, t]
+  )
+
+  // 写入入口：有尚未选择的多模型规则时先弹窗，否则直接写入
+  const requestApply = useCallback(
+    (models: string[]) => {
+      const undecided = models.filter((model) => {
+        const entry = entries[model]
+        if (entry?.state !== 'done') return false
+        return (
+          capabilityWriteTarget(entry.result) === 'choice' &&
+          !ruleChoices[model]
+        )
+      })
+      if (undecided.length > 0) {
+        setPendingRule({ models, undecided })
+        return
+      }
+      void applyModels(models, ruleChoices)
+    },
+    [applyModels, entries, ruleChoices]
   )
 
   const currentIndex = currentModel ? runModels.indexOf(currentModel) : -1
@@ -500,23 +660,6 @@ export function ChannelCapabilityProbePanel(
         disabled={isRunning}
       />
 
-      <div className='flex items-center gap-2'>
-        <Switch
-          id='capability-create-if-missing'
-          checked={createIfMissing}
-          onCheckedChange={setCreateIfMissing}
-          disabled={isRunning || applying}
-        />
-        <Label
-          htmlFor='capability-create-if-missing'
-          className='text-sm font-normal'
-        >
-          {t(
-            'Create metadata for models without an entry; existing entries are updated only for the probed fields.'
-          )}
-        </Label>
-      </div>
-
       <div className='flex flex-wrap items-center gap-3'>
         {isRunning ? (
           <Button type='button' variant='outline' onClick={cancelProbe}>
@@ -553,9 +696,7 @@ export function ChannelCapabilityProbePanel(
           applyResults={applyResults}
           onShowDetails={showDetails}
           onApplyModel={
-            isRunning || applying
-              ? undefined
-              : (model) => void applyModels([model])
+            isRunning || applying ? undefined : (model) => requestApply([model])
           }
         />
       )}
@@ -566,10 +707,15 @@ export function ChannelCapabilityProbePanel(
             type='button'
             variant='secondary'
             disabled={applying}
-            onClick={() => void applyModels(writableModels)}
+            onClick={() => requestApply(writableModels)}
           >
             {writeButtonLabel}
           </Button>
+          <span className='text-muted-foreground text-xs'>
+            {t(
+              'Create metadata for models without an entry; existing entries are updated only for the probed fields.'
+            )}
+          </span>
           <span className='text-muted-foreground text-xs'>
             {t(
               'Endpoints are merged with the existing configuration and the channel defaults; nothing is removed.'
@@ -578,6 +724,20 @@ export function ChannelCapabilityProbePanel(
         </div>
       )}
 
+      {pendingRule && (
+        <RuleTargetDialog
+          models={pendingRule.undecided}
+          entries={entries}
+          onOpenChange={() => setPendingRule(null)}
+          onConfirm={(choices) => {
+            setRuleChoices((prev) => ({ ...prev, ...choices }))
+            const models = pendingRule.models
+            setPendingRule(null)
+            // 写入本次请求的全部模型，不只是弹窗里需要选择的那些
+            void applyModels(models, { ...ruleChoices, ...choices })
+          }}
+        />
+      )}
       <ProbeConfirmDialog
         open={confirmOpen}
         onOpenChange={setConfirmOpen}

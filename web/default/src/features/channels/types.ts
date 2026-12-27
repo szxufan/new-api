@@ -355,12 +355,27 @@ export interface ChannelCapabilityExistingMeta {
   sync_official: number
 }
 
+/** 没有精确记录时实际生效的非精确规则（优先级与定价匹配一致）。
+ * name_rule 与后端 NameRule 常量一致：1 前缀、2 包含、3 后缀 */
+export interface ChannelCapabilityMatchedRule {
+  id: number
+  /** 规则的匹配文本，如前缀规则 "gpt-4o" */
+  model_name: string
+  name_rule: number
+  /** 同样生效到这条规则的启用模型名（含被探测的模型） */
+  matched_models: string[]
+  /** 只覆盖被探测的这一个模型：写入时等同于精确匹配 */
+  only_this: boolean
+}
+
 export interface ChannelCapabilityMetadataResult {
   hints: ChannelCapabilityHints
   upstream_name?: string
   upstream_error?: string
   existing?: ChannelCapabilityExistingMeta
   existing_error?: string
+  rule?: ChannelCapabilityMatchedRule
+  rule_error?: string
 }
 
 export type ChannelCapabilityEndpointStatus =
@@ -474,9 +489,13 @@ export interface ChannelCapabilityApplyFields {
   endpoints?: string[]
 }
 
+/** 写入目标：auto = 精确记录 > 只覆盖本模型的规则 > 新建；rule = 更新生效的规则；exact = 只写精确记录 */
+export type ChannelCapabilityApplyTarget = 'auto' | 'rule' | 'exact'
+
 export interface ChannelCapabilityApplyModel {
   model_name: string
   create_if_missing?: boolean
+  target?: ChannelCapabilityApplyTarget
   fields: ChannelCapabilityApplyFields
 }
 
@@ -490,6 +509,8 @@ export type ChannelCapabilityApplyAction =
 export interface ChannelCapabilityApplyResult {
   model_name: string
   action: ChannelCapabilityApplyAction
+  /** 实际写入的是精确记录还是规则记录 */
+  target?: 'exact' | 'rule'
   id?: number
   message?: string
   changes?: Record<string, { from: unknown; to: unknown }>

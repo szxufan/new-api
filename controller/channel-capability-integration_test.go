@@ -628,3 +628,189 @@ func TestMergeEndpointConfig(t *testing.T) {
 	_, _, err = mergeEndpointConfig(`"openai"`, nil, 0, "")
 	require.Error(t, err)
 }
+
+// seedCapabilityAbilities 登记启用中的渠道模型，规则覆盖范围据此统计
+func seedCapabilityAbilities(t *testing.T, channelID int, models ...string) {
+	t.Helper()
+	for _, name := range models {
+		require.NoError(t, model.DB.Create(&model.Ability{
+			Group: "default", Model: name, ChannelId: channelID, Enabled: true,
+		}).Error)
+	}
+}
+
+// capabilityContextLengthOf 读取指定元数据记录的上下文长度
+func capabilityContextLengthOf(t *testing.T, name string) int {
+	t.Helper()
+	meta, err := model.GetModelMetaByName(name)
+	require.NoError(t, err)
+	require.NotNil(t, meta)
+	return meta.ContextLength
+}
+
+func TestGetEffectiveModelRuleFollowsPricingPrecedence(t *testing.T) {
+	db := setupEndpointFilterTestDB(t)
+	for _, meta := range []model.Model{
+		{ModelName: "gpt-", NameRule: model.NameRulePrefix},
+		{ModelName: "mini", NameRule: model.NameRuleSuffix},
+		{ModelName: "turbo", NameRule: model.NameRuleContains},
+		{ModelName: "gpt-turbo", NameRule: model.NameRuleExact},
+		{ModelName: "gpt-pro", NameRule: model.NameRuleExact},
+		{ModelName: "gpt-mini-", NameRule: model.NameRulePrefix},
+	} {
+		copyOfMeta := meta
+		require.NoError(t, db.Create(&copyOfMeta).Error)
+	}
+	seedCapabilityAbilities(t, 9501, "gpt-a", "gpt-mini", "gpt-turbo", "gpt-pro", "custom-mini", "turbo-x")
+
+	rule, matched, err := model.GetEffectiveModelRule("gpt-a")
+	require.NoError(t, err)
+	require.NotNil(t, rule)
+	require.Equal(t, "gpt-", rule.ModelName)
+	require.Equal(t, model.NameRulePrefix, rule.NameRule)
+	// gpt-mini 同样先命中更早的 gpt- 规则，所以算在它的覆盖范围里；gpt-turbo / gpt-pro 有精确记录，不计入
+	require.Equal(t, []string{"gpt-a", "gpt-mini"}, matched)
+
+	// 同类规则之间按 id 升序：先命中更早的 gpt-，而不是更晚的 gpt-mini-
+	rule, matched, err = model.GetEffectiveModelRule("gpt-mini-1")
+	require.NoError(t, err)
+	require.NotNil(t, rule)
+	require.Equal(t, "gpt-", rule.ModelName)
+	require.Equal(t, []string{"gpt-a", "gpt-mini", "gpt-mini-1"}, matched)
+
+	// 没有前缀规则命中时依次看后缀、包含
+	rule, _, err = model.GetEffectiveModelRule("custom-mini")
+	require.NoError(t, err)
+	require.NotNil(t, rule)
+	require.Equal(t, "mini", rule.ModelName)
+	rule, matched, err = model.GetEffectiveModelRule("turbo-x")
+	require.NoError(t, err)
+	require.NotNil(t, rule)
+	require.Equal(t, "turbo", rule.ModelName)
+	require.Equal(t, []string{"turbo-x"}, matched)
+
+	// 精确记录优先于任何规则；什么都没命中与空名都返回 nil
+	rule, _, err = model.GetEffectiveModelRule("gpt-turbo")
+	require.NoError(t, err)
+	require.Nil(t, rule)
+	rule, _, err = model.GetEffectiveModelRule("claude")
+	require.NoError(t, err)
+	require.Nil(t, rule)
+	rule, _, err = model.GetEffectiveModelRule("")
+	require.NoError(t, err)
+	require.Nil(t, rule)
+}
+
+func TestApplyChannelCapabilityProbeRespectsRuleTargets(t *testing.T) {
+	withSelfUseModeEnabled(t)
+	db := setupEndpointFilterTestDB(t)
+	setupCapabilityHandlerTest(t, 9307, 9407, constant.ChannelTypeOpenAI, "solo-one,gpt-a", "http://127.0.0.1:1")
+	for _, meta := range []model.Model{
+		{ModelName: "solo-", NameRule: model.NameRulePrefix, Status: 1, SyncOfficial: 1},
+		{ModelName: "gpt-", NameRule: model.NameRulePrefix, Status: 1, SyncOfficial: 1, ContextLength: 1000},
+		{ModelName: "pinned", NameRule: model.NameRuleExact, Status: 1, SyncOfficial: 1},
+	} {
+		copyOfMeta := meta
+		require.NoError(t, db.Create(&copyOfMeta).Error)
+	}
+	seedCapabilityAbilities(t, 9407, "solo-one", "gpt-a", "gpt-b", "gpt-c", "pinned")
+
+	// metadata 步骤报告实际生效的规则：只覆盖本模型的规则标记 only_this
+	data, message, success := postCapabilityHandler(t, 9307, 9407, `{"model":"solo-one","step":{"kind":"metadata"}}`)
+	require.True(t, success, message)
+	require.Nil(t, data.Metadata.Existing)
+	require.NotNil(t, data.Metadata.Rule, data.Metadata.RuleError)
+	require.Equal(t, "solo-", data.Metadata.Rule.ModelName)
+	require.Equal(t, []string{"solo-one"}, data.Metadata.Rule.MatchedModels)
+	require.True(t, data.Metadata.Rule.OnlyThis)
+
+	data, message, success = postCapabilityHandler(t, 9307, 9407, `{"model":"gpt-a","step":{"kind":"metadata"}}`)
+	require.True(t, success, message)
+	require.NotNil(t, data.Metadata.Rule)
+	require.Equal(t, "gpt-", data.Metadata.Rule.ModelName)
+	require.Equal(t, []string{"gpt-a", "gpt-b", "gpt-c"}, data.Metadata.Rule.MatchedModels)
+	require.False(t, data.Metadata.Rule.OnlyThis)
+
+	// 有精确记录时不报告规则
+	data, message, success = postCapabilityHandler(t, 9307, 9407, `{"model":"pinned","step":{"kind":"metadata"}}`)
+	require.True(t, success, message)
+	require.NotNil(t, data.Metadata.Existing)
+	require.Nil(t, data.Metadata.Rule)
+
+	results, message, success := postApplyHandler(t, 9307, 9407, `{"models":[
+		{"model_name":"solo-one","create_if_missing":true,"fields":{"context_length":111111}},
+		{"model_name":"gpt-a","create_if_missing":true,"fields":{"context_length":222222}}
+	]}`)
+	require.True(t, success, message)
+	require.Len(t, results, 2)
+
+	// 规则只覆盖本模型：auto 等同精确匹配，直接更新规则，不新建精确记录
+	require.Equal(t, capabilityApplyUpdated, results[0].Action, results[0].Message)
+	require.Equal(t, capabilityApplyTargetRule, results[0].Target)
+	require.Equal(t, "solo-one", results[0].ModelName)
+	require.Equal(t, 111111, capabilityContextLengthOf(t, "solo-"))
+	soloExact, err := model.GetModelMetaByName("solo-one")
+	require.NoError(t, err)
+	require.Nil(t, soloExact)
+
+	// 规则覆盖多个模型：auto 默认新建精确记录，规则不受影响
+	require.Equal(t, capabilityApplyCreated, results[1].Action, results[1].Message)
+	require.Equal(t, capabilityApplyTargetExact, results[1].Target)
+	require.Equal(t, 222222, capabilityContextLengthOf(t, "gpt-a"))
+	require.Equal(t, 1000, capabilityContextLengthOf(t, "gpt-"))
+
+	results, message, success = postApplyHandler(t, 9307, 9407, `{"models":[
+		{"model_name":"gpt-b","create_if_missing":true,"target":"rule","fields":{"context_length":333333}},
+		{"model_name":"gpt-c","create_if_missing":true,"target":"exact","fields":{"context_length":444444}},
+		{"model_name":"pinned","create_if_missing":true,"target":"rule","fields":{"context_length":555555}},
+		{"model_name":"nomatch","create_if_missing":true,"target":"rule","fields":{"context_length":1}},
+		{"model_name":"gpt-a","target":"hologram","fields":{}}
+	]}`)
+	require.True(t, success, message)
+	require.Len(t, results, 5)
+
+	// 明确指定更新规则：写入规则记录，结果仍以被探测的模型名回报
+	require.Equal(t, capabilityApplyUpdated, results[0].Action, results[0].Message)
+	require.Equal(t, capabilityApplyTargetRule, results[0].Target)
+	require.Equal(t, "gpt-b", results[0].ModelName)
+	require.Equal(t, 333333, capabilityContextLengthOf(t, "gpt-"))
+
+	// 明确指定新建：即使规则已被更新过也新建精确记录
+	require.Equal(t, capabilityApplyCreated, results[1].Action, results[1].Message)
+	require.Equal(t, capabilityApplyTargetExact, results[1].Target)
+
+	// 已有精确记录时 target=rule 仍然更新精确记录
+	require.Equal(t, capabilityApplyUpdated, results[2].Action, results[2].Message)
+	require.Equal(t, capabilityApplyTargetExact, results[2].Target)
+
+	// 没有规则却要求更新规则 / 非法 target：报错
+	require.Equal(t, capabilityApplyError, results[3].Action)
+	require.Contains(t, results[3].Message, "no matching rule")
+	require.Equal(t, capabilityApplyError, results[4].Action)
+	require.Contains(t, results[4].Message, "target")
+}
+
+func TestApplyChannelCapabilityProbeRuleInfersEndpointsFromProbedModel(t *testing.T) {
+	withSelfUseModeEnabled(t)
+	db := setupEndpointFilterTestDB(t)
+	setupCapabilityHandlerTest(t, 9308, 9408, constant.ChannelTypeOpenAI, "o3-pro", "http://127.0.0.1:1")
+	require.NoError(t, db.Create(&model.Model{
+		ModelName: "o3-", NameRule: model.NameRulePrefix, Status: 1, SyncOfficial: 1,
+	}).Error)
+	seedCapabilityAbilities(t, 9408, "o3-pro")
+
+	results, message, success := postApplyHandler(t, 9308, 9408, `{"models":[
+		{"model_name":"o3-pro","create_if_missing":true,"target":"rule","fields":{"endpoints":["openai"]}}
+	]}`)
+	require.True(t, success, message)
+	require.Len(t, results, 1)
+	require.Equal(t, capabilityApplyUpdated, results[0].Action, results[0].Message)
+	require.Equal(t, capabilityApplyTargetRule, results[0].Target)
+
+	// 首次写入规则端点时按被探测的模型名推断原生端点：o3-pro 只支持 openai-response，
+	// 规则文本 "o3-" 推断不出这一端点
+	rule, err := model.GetModelMetaByName("o3-")
+	require.NoError(t, err)
+	require.NotNil(t, rule)
+	require.Equal(t, []string{"openai", "openai-response"}, metadataEndpointKeys(rule.Endpoints))
+}

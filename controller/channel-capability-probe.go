@@ -172,12 +172,26 @@ type capabilityExistingMeta struct {
 	SyncOfficial      int      `json:"sync_official"`
 }
 
+// capabilityMatchedRule 是没有精确记录时实际生效的非精确规则（与定价匹配优先级一致）
+type capabilityMatchedRule struct {
+	ID int `json:"id"`
+	// 规则的匹配文本，如前缀规则 "gpt-4o"
+	ModelName string `json:"model_name"`
+	NameRule  int    `json:"name_rule"`
+	// 同样生效到这条规则的启用模型名（含被探测的模型）
+	MatchedModels []string `json:"matched_models"`
+	// 只覆盖被探测的这一个模型：写入时等同于精确匹配
+	OnlyThis bool `json:"only_this"`
+}
+
 type capabilityMetadataResult struct {
 	Hints         upstreamModelHints      `json:"hints"`
 	UpstreamName  string                  `json:"upstream_name,omitempty"`
 	UpstreamError string                  `json:"upstream_error,omitempty"`
 	Existing      *capabilityExistingMeta `json:"existing,omitempty"`
 	ExistingError string                  `json:"existing_error,omitempty"`
+	Rule          *capabilityMatchedRule  `json:"rule,omitempty"`
+	RuleError     string                  `json:"rule_error,omitempty"`
 }
 
 type channelCapabilityProbeResponse struct {
@@ -429,6 +443,21 @@ func (p *capabilityProber) probeMetadata() *capabilityMetadataResult {
 		result.ExistingError = err.Error()
 	case existing != nil:
 		result.Existing = newCapabilityExistingMeta(existing)
+	default:
+		// 没有精确记录时报告实际生效的非精确规则，前端据此决定写入规则还是新建精确记录
+		rule, matched, err := model.GetEffectiveModelRule(p.model)
+		switch {
+		case err != nil:
+			result.RuleError = err.Error()
+		case rule != nil:
+			result.Rule = &capabilityMatchedRule{
+				ID:            rule.Id,
+				ModelName:     rule.ModelName,
+				NameRule:      rule.NameRule,
+				MatchedModels: matched,
+				OnlyThis:      len(matched) <= 1,
+			}
+		}
 	}
 	return result
 }

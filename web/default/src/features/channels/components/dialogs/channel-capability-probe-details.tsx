@@ -46,6 +46,8 @@ import {
   formatProbeValue,
   modalityBadge,
   type ProbeValueSource,
+  ruleCoverageLabel,
+  ruleLabel,
   sourceLabel,
 } from '../../lib/channel-capability-probe'
 import { formatDuration } from '../../lib/channel-detailed-test'
@@ -299,6 +301,21 @@ function DetailsBody({
       {result.metadata?.existing && (
         <Section title={t('Existing metadata')}>
           <ExistingMetaList meta={result.metadata.existing} />
+        </Section>
+      )}
+
+      {result.metadata?.rule && (
+        <Section title={t('Matched rule')}>
+          <p className='text-sm break-all'>
+            {ruleLabel(result.metadata.rule, t)}
+            <span className='text-muted-foreground'>
+              {' · '}
+              {ruleCoverageLabel(result.metadata.rule, t)}
+              {result.metadata.rule.only_this
+                ? ` ${t('Only matches this model; writing updates this rule.')}`
+                : ''}
+            </span>
+          </p>
         </Section>
       )}
     </>

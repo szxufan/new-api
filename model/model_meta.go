@@ -2,6 +2,8 @@ package model
 
 import (
 	"errors"
+	"slices"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -99,6 +101,82 @@ func GetModelMetaByName(modelName string) (*Model, error) {
 		return nil, err
 	}
 	return &meta, nil
+}
+
+// GetEffectiveModelRule 返回 modelName 实际生效的非精确规则记录，以及同样生效到这条规则的全部启用模型名（含 modelName）。
+// 优先级与定价匹配一致：精确记录优先，其次前缀、后缀、包含（同类按 id 升序）；
+// 已被精确记录或更靠前规则占位的模型名不再归属后续规则。没有生效的非精确规则时返回 (nil, nil, nil)。
+func GetEffectiveModelRule(modelName string) (*Model, []string, error) {
+	if modelName == "" {
+		return nil, nil, nil
+	}
+	var metas []Model
+	if err := DB.Order("id").Find(&metas).Error; err != nil {
+		return nil, nil, err
+	}
+	exact := make(map[string]bool)
+	ruleLists := make([][]*Model, 3)
+	for i := range metas {
+		meta := &metas[i]
+		switch meta.NameRule {
+		case NameRulePrefix:
+			ruleLists[0] = append(ruleLists[0], meta)
+		case NameRuleSuffix:
+			ruleLists[1] = append(ruleLists[1], meta)
+		case NameRuleContains:
+			ruleLists[2] = append(ruleLists[2], meta)
+		case NameRuleExact:
+			exact[meta.ModelName] = true
+		}
+	}
+	matchRule := func(name string) *Model {
+		for _, list := range ruleLists {
+			for _, meta := range list {
+				switch meta.NameRule {
+				case NameRulePrefix:
+					if strings.HasPrefix(name, meta.ModelName) {
+						return meta
+					}
+				case NameRuleSuffix:
+					if strings.HasSuffix(name, meta.ModelName) {
+						return meta
+					}
+				case NameRuleContains:
+					if strings.Contains(name, meta.ModelName) {
+						return meta
+					}
+				}
+			}
+		}
+		return nil
+	}
+	// 精确记录优先：模型名本身有精确记录时不归属任何规则
+	if exact[modelName] {
+		return nil, nil, nil
+	}
+	rule := matchRule(modelName)
+	if rule == nil {
+		return nil, nil, nil
+	}
+
+	var enabled []string
+	if err := DB.Table("abilities").Where("enabled = ?", true).Distinct("model").Pluck("model", &enabled).Error; err != nil {
+		return nil, nil, err
+	}
+	matched := make([]string, 0, len(enabled))
+	for _, name := range enabled {
+		if exact[name] {
+			continue
+		}
+		if matchRule(name) == rule {
+			matched = append(matched, name)
+		}
+	}
+	if !slices.Contains(matched, modelName) {
+		matched = append(matched, modelName)
+	}
+	sort.Strings(matched)
+	return rule, matched, nil
 }
 
 func (mi *Model) Update() error {

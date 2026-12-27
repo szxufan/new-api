@@ -22,10 +22,12 @@ import type {
   ChannelCapabilityApplyFields,
   ChannelCapabilityApplyModel,
   ChannelCapabilityApplyResult,
+  ChannelCapabilityApplyTarget,
   ChannelCapabilityContextStep,
   ChannelCapabilityEndpointResult,
   ChannelCapabilityEndpointStatus,
   ChannelCapabilityLimitResult,
+  ChannelCapabilityMatchedRule,
   ChannelCapabilityMetadataResult,
   ChannelCapabilityModalityResult,
   ChannelCapabilityProbeResult,
@@ -770,11 +772,64 @@ export function buildCapabilityApplyFields(
 export function buildCapabilityApplyModel(
   model: string,
   result: Partial<CapabilityModelResult> | undefined,
-  createIfMissing: boolean
+  target: ChannelCapabilityApplyTarget = 'auto'
 ): ChannelCapabilityApplyModel | null {
   const fields = buildCapabilityApplyFields(result)
   if (!fields) return null
-  return { model_name: model, create_if_missing: createIfMissing, fields }
+  // 没有精确记录时一律允许新建：写到规则还是精确记录由 target 决定
+  return { model_name: model, create_if_missing: true, target, fields }
+}
+
+/** 模型写入时会命中的记录：已有精确记录 / 只覆盖本模型的规则 / 覆盖多个模型的规则 / 需要新建 */
+export type CapabilityWriteTarget = 'exact' | 'rule' | 'choice' | 'create'
+
+/**
+ * 根据探测到的元数据判断写入去向：
+ * 有精确记录 → 更新它；没有精确记录但命中规则且规则只覆盖本模型 → 更新规则；
+ * 规则覆盖多个模型 → 需要用户选择（更新规则还是新建）；都没有 → 新建精确记录。
+ * 元数据尚未探测出来时返回 null。
+ */
+export function capabilityWriteTarget(
+  result: Partial<CapabilityModelResult> | undefined
+): CapabilityWriteTarget | null {
+  const metadata = result?.metadata
+  if (!metadata) return null
+  if (metadata.existing) return 'exact'
+  if (metadata.rule) return metadata.rule.only_this ? 'rule' : 'choice'
+  return 'create'
+}
+
+/** 规则匹配类型的名称：与后端 NameRule 一致（1 前缀、2 包含、3 后缀） */
+export function ruleKindLabel(nameRule: number, t: Translate): string {
+  switch (nameRule) {
+    case 1:
+      return t('Prefix')
+    case 2:
+      return t('Contains')
+    case 3:
+      return t('Suffix')
+    default:
+      return t('Exact')
+  }
+}
+
+/** 规则的展示文本，例如「前缀 gpt-4o」 */
+export function ruleLabel(
+  rule: ChannelCapabilityMatchedRule,
+  t: Translate
+): string {
+  return `${ruleKindLabel(rule.name_rule, t)} ${rule.model_name}`
+}
+
+/** 规则覆盖范围的展示文本，例如「覆盖 3 个模型：gpt-a、gpt-b、gpt-c」 */
+export function ruleCoverageLabel(
+  rule: ChannelCapabilityMatchedRule,
+  t: TranslateWithParams
+): string {
+  return t('Matches {{count}} models: {{models}}', {
+    count: rule.matched_models.length,
+    models: rule.matched_models.join(', '),
+  })
 }
 
 export function countApplyFields(
@@ -908,12 +963,19 @@ export function describeApplyResults(
     error: 0,
   }
   for (const result of results) counts[result.action] += 1
+  // 规则没有变化（unchanged）时不算更新，与表格徽标保持一致
+  const ruleUpdated = results.filter(
+    (result) => result.target === 'rule' && result.action === 'updated'
+  ).length
   const parts: string[] = []
   if (counts.created > 0) {
     parts.push(t('{{count}} created', { count: counts.created }))
   }
   if (counts.updated > 0) {
     parts.push(t('{{count}} updated', { count: counts.updated }))
+  }
+  if (ruleUpdated > 0) {
+    parts.push(t('{{count}} rules updated', { count: ruleUpdated }))
   }
   if (counts.unchanged > 0) {
     parts.push(t('{{count}} unchanged', { count: counts.unchanged }))

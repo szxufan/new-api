@@ -46,6 +46,8 @@ import {
   formatProbeProgress,
   formatProbeValue,
   modalityBadge,
+  ruleCoverageLabel,
+  ruleLabel,
   sourceLabel,
   supportedEndpointTypes,
 } from '../../lib/channel-capability-probe'
@@ -157,24 +159,48 @@ const CAPABILITY_COLUMNS = [
 
 type CapabilityColumn = (typeof CAPABILITY_COLUMNS)[number]
 
-// 写入结果显示写入结果；否则在元数据探测完成后提示写入是新建还是更新
+// 写入结果显示写入结果；否则在元数据探测完成后提示写入会落到哪条记录：
+// 已有精确记录、只覆盖本模型的规则（等同于精确匹配）、覆盖多个模型的规则（写入前需要选择）或新建
 function metadataBadge(
   result: Partial<CapabilityModelResult> | undefined,
   applyResult: ChannelCapabilityApplyResult | undefined,
   t: Translate
 ): CapabilityBadge | null {
-  if (applyResult) return applyActionBadge(applyResult.action, t)
+  if (applyResult) {
+    if (applyResult.target === 'rule' && applyResult.action === 'updated') {
+      return { label: t('Rule updated'), variant: 'success' }
+    }
+    return applyActionBadge(applyResult.action, t)
+  }
   const metadata = result?.metadata
   if (metadata?.existing) {
     return { label: t('Metadata exists'), variant: 'info' }
   }
-  if (metadata && !metadata.existing_error) {
+  if (metadata?.rule) {
+    return { label: ruleLabel(metadata.rule, t), variant: 'info' }
+  }
+  if (metadata && !metadata.existing_error && !metadata.rule_error) {
     return { label: t('No metadata yet'), variant: 'neutral' }
   }
-  if (result?.metadataError) {
+  if (result?.metadataError || metadata?.rule_error) {
     return { label: t('Upstream metadata unavailable'), variant: 'warning' }
   }
   return null
+}
+
+// 徽标的补充说明：命中规则时说明它覆盖了哪些模型、写入时会怎么处理
+function metadataNote(
+  result: Partial<CapabilityModelResult> | undefined,
+  applyResult: ChannelCapabilityApplyResult | undefined,
+  t: Translate
+): string | null {
+  if (applyResult) return null
+  const rule = result?.metadata?.rule
+  if (!rule) return null
+  if (rule.only_this) {
+    return t('Only matches this model; writing updates this rule.')
+  }
+  return `${ruleCoverageLabel(rule, t)} ${t('You will choose whether to update the rule or create a new record when writing.')}`
 }
 
 function ModelCell({
@@ -200,6 +226,7 @@ function ModelCell({
     entry?.state === 'error' ||
     (entry?.state === 'running' && Object.keys(entry.result).length > 0)
   const badge = metadataBadge(result, applyResult, t)
+  const note = metadataNote(result, applyResult, t)
 
   return (
     <div className='flex flex-col items-start gap-1'>
@@ -215,6 +242,7 @@ function ModelCell({
           variant={badge.variant}
           size='sm'
           copyable={false}
+          title={note ?? undefined}
         />
       )}
       <div className='flex flex-wrap gap-1'>

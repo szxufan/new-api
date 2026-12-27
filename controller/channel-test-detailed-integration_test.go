@@ -59,6 +59,7 @@ func TestDetailedChannelTestWithFakeOpenAIUpstream(t *testing.T) {
 		if isStream {
 			writer.Header().Set("Content-Type", "text/event-stream")
 			flusher, _ := writer.(http.Flusher)
+			waitClockAdvance()
 			events := []string{
 				`data: {"id":"chatcmpl-test","object":"chat.completion.chunk","created":1,"model":"upstream-test-model","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}` + "\n\n",
 				`data: {"id":"chatcmpl-test","object":"chat.completion.chunk","created":1,"model":"upstream-test-model","choices":[{"index":0,"delta":{"content":"1 2"},"finish_reason":null}]}` + "\n\n",
@@ -263,9 +264,20 @@ func detailedChatMediaItem(body []byte) string {
 	return ""
 }
 
+// waitClockAdvance 等系统时钟至少走过一个刻度再返回。
+// HasSendResponse 以「首包时间晚于开始时间」判断是否已发送响应；Windows 时钟粒度较粗时，
+// 假上游在同一个刻度内回包会让两个时间戳完全相同，被误判为未发送
+func waitClockAdvance() {
+	arrived := time.Now()
+	for !time.Now().After(arrived) {
+		time.Sleep(time.Millisecond)
+	}
+}
+
 func writeDetailedFakeStream(writer http.ResponseWriter) {
 	writer.Header().Set("Content-Type", "text/event-stream")
 	flusher, _ := writer.(http.Flusher)
+	waitClockAdvance()
 	events := []string{
 		`data: {"id":"chatcmpl-test","object":"chat.completion.chunk","created":1,"model":"upstream-test-model","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}` + "\n\n",
 		`data: {"id":"chatcmpl-test","object":"chat.completion.chunk","created":1,"model":"upstream-test-model","choices":[{"index":0,"delta":{"content":"1 2"},"finish_reason":null}]}` + "\n\n",
