@@ -310,36 +310,36 @@ export function getErrorMessage(caught: unknown, fallback: string): string {
   return apiError?.response?.data?.message || apiError?.message || fallback
 }
 
-export type ModelCompareRequest = (
+export type ModelCompareRequest<T> = (
   model: string,
   signal: AbortSignal
-) => Promise<ChannelDetailedTestResult>
+) => Promise<T>
 
-export type ModelCompareOptions = {
+export type ModelCompareOptions<T> = {
   signal: AbortSignal
   // 把请求抛出的异常转换为展示用的错误信息
   errorMessage: (caught: unknown) => string
   onModelStart?: (model: string) => void
-  onModelDone?: (model: string, result: ChannelDetailedTestResult) => void
+  onModelDone?: (model: string, result: T) => void
   onModelError?: (model: string, error: string) => void
 }
 
 /**
- * 依次对每个模型执行详细测试：前一个模型结束后才开始下一个。
+ * 依次对每个模型执行请求（详细测试 / 能力探测）：前一个模型结束后才开始下一个。
  * 单个模型失败只记录该模型的错误，不中断后续模型；
  * signal 中止（取消）后立即返回，尚未开始的模型不再执行，
  * 正在执行的模型也不记为失败。
  */
-export async function runModelComparison(
+export async function runModelComparison<T>(
   models: readonly string[],
-  request: ModelCompareRequest,
-  options: ModelCompareOptions
+  request: ModelCompareRequest<T>,
+  options: ModelCompareOptions<T>
 ): Promise<void> {
   for (const model of models) {
     if (options.signal.aborted) return
     options.onModelStart?.(model)
 
-    let result: ChannelDetailedTestResult | null = null
+    let result: T | null = null
     let error: string | null = null
     try {
       result = await request(model, options.signal)

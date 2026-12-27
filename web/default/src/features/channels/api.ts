@@ -25,6 +25,10 @@ import type {
   BatchSetTagParams,
   Channel,
   ChannelBalanceResponse,
+  ChannelCapabilityApplyModel,
+  ChannelCapabilityApplyResponse,
+  ChannelCapabilityProbeResponse,
+  ChannelCapabilityProbeStep,
   ChannelDetailedTestItem,
   ChannelDetailedTestResponse,
   ChannelTestResponse,
@@ -228,6 +232,45 @@ export async function testChannelDetailed(
     skipErrorHandler: true,
   }
   const res = await api.post(`/api/channel/test/${id}/detailed`, data, config)
+  return res.data
+}
+
+/**
+ * Run one capability probe step (metadata / endpoints / modality / reasoning /
+ * max_output / context) for one channel model. The context step performs a single
+ * request of the given size; the doubling + binary search loop is driven by the caller.
+ */
+export async function probeChannelCapability(
+  id: number,
+  data: {
+    model?: string
+    endpoint_type?: string
+    step: ChannelCapabilityProbeStep
+  },
+  signal?: AbortSignal
+): Promise<ChannelCapabilityProbeResponse> {
+  const config: ExtendedApiConfig = {
+    signal,
+    skipErrorHandler: true,
+  }
+  const res = await api.post(`/api/channel/test/${id}/capability`, data, config)
+  return res.data
+}
+
+/**
+ * Write probed capabilities into model metadata: existing records are updated
+ * only for the provided fields; missing records are created when allowed.
+ */
+export async function applyChannelCapability(
+  id: number,
+  data: { models: ChannelCapabilityApplyModel[] }
+): Promise<ChannelCapabilityApplyResponse> {
+  const config: ExtendedApiConfig = { skipErrorHandler: true }
+  const res = await api.post(
+    `/api/channel/test/${id}/capability/apply`,
+    data,
+    config
+  )
   return res.data
 }
 

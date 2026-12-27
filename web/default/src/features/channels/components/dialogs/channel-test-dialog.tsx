@@ -78,6 +78,7 @@ import { DataTablePagination } from '@/components/data-table/pagination'
 import { StatusBadge } from '@/components/status-badge'
 import { formatResponseTime, handleTestChannel } from '../../lib'
 import { useChannels } from '../channels-provider'
+import { ChannelCapabilityProbePanel } from './channel-capability-probe-panel'
 import { ChannelDetailedTestPanel } from './channel-detailed-test-panel'
 
 type ChannelTestDialogProps = {
@@ -568,6 +569,9 @@ export function ChannelTestDialog({
               <TabsList>
                 <TabsTrigger value='simple'>{t('Simple Test')}</TabsTrigger>
                 <TabsTrigger value='detailed'>{t('Detailed Test')}</TabsTrigger>
+                <TabsTrigger value='capability'>
+                  {t('Capability Probe')}
+                </TabsTrigger>
               </TabsList>
               <TabsContent value='simple' className='flex flex-col gap-4'>
                 <div className='grid gap-2 pt-4'>
@@ -698,6 +702,22 @@ export function ChannelTestDialog({
                   channelId={currentRow.id}
                   models={models}
                   defaultTestModel={defaultTestModel}
+                  endpointType={endpointType}
+                  onRunningChange={setIsDetailedTesting}
+                />
+              </TabsContent>
+              <TabsContent value='capability'>
+                <ChannelCapabilityProbePanel
+                  key={`${currentRow.id}-${open}-${endpointType}`}
+                  channelId={currentRow.id}
+                  modelOptions={Array.from(
+                    new Set(
+                      [defaultTestModel?.trim(), ...models].filter(
+                        (model): model is string => Boolean(model)
+                      )
+                    )
+                  )}
+                  defaultModel={defaultTestModel?.trim() || models[0] || ''}
                   endpointType={endpointType}
                   onRunningChange={setIsDetailedTesting}
                 />

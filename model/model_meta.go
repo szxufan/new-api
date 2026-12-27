@@ -1,6 +1,7 @@
 package model
 
 import (
+	"errors"
 	"strconv"
 	"strings"
 
@@ -83,6 +84,21 @@ func IsModelNameDuplicated(id int, name string) (bool, error) {
 	var cnt int64
 	err := DB.Model(&Model{}).Where("model_name = ? AND id <> ?", name, id).Count(&cnt).Error
 	return cnt > 0, err
+}
+
+// GetModelMetaByName 按模型名精确查找元数据记录；不存在时返回 (nil, nil)
+func GetModelMetaByName(modelName string) (*Model, error) {
+	if modelName == "" {
+		return nil, nil
+	}
+	var meta Model
+	if err := DB.Where("model_name = ?", modelName).First(&meta).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &meta, nil
 }
 
 func (mi *Model) Update() error {

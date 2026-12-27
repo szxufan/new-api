@@ -289,32 +289,9 @@ func fetchChannelUpstreamModelIDs(channel *model.Channel) ([]string, error) {
 		return normalizeModelNames(models), nil
 	}
 
-	var url string
-	switch channel.Type {
-	case constant.ChannelTypeAli:
-		url = fmt.Sprintf("%s/compatible-mode/v1/models", baseURL)
-	case constant.ChannelTypeZhipu_v4:
-		if plan, ok := constant.ChannelSpecialBases[baseURL]; ok && plan.OpenAIBaseURL != "" {
-			url = fmt.Sprintf("%s/models", plan.OpenAIBaseURL)
-		} else {
-			url = fmt.Sprintf("%s/api/paas/v4/models", baseURL)
-		}
-	case constant.ChannelTypeVolcEngine:
-		if plan, ok := constant.ChannelSpecialBases[baseURL]; ok && plan.OpenAIBaseURL != "" {
-			url = fmt.Sprintf("%s/v1/models", plan.OpenAIBaseURL)
-		} else {
-			url = fmt.Sprintf("%s/v1/models", baseURL)
-		}
-	case constant.ChannelTypeMoonshot:
-		if plan, ok := constant.ChannelSpecialBases[baseURL]; ok && plan.OpenAIBaseURL != "" {
-			url = fmt.Sprintf("%s/models", plan.OpenAIBaseURL)
-		} else {
-			url = fmt.Sprintf("%s/v1/models", baseURL)
-		}
-	case constant.ChannelTypeXunfeiMaaS:
-		url = fmt.Sprintf("%s/v2/models", baseURL)
-	default:
-		url = fmt.Sprintf("%s/v1/models", baseURL)
+	url, ok := channelUpstreamModelsURL(channel, baseURL)
+	if !ok {
+		return nil, fmt.Errorf("channel type %d does not expose an upstream model list", channel.Type)
 	}
 
 	key, _, apiErr := channel.GetNextEnabledKey()
@@ -346,6 +323,36 @@ func fetchChannelUpstreamModelIDs(channel *model.Channel) ([]string, error) {
 	})
 
 	return normalizeModelNames(ids), nil
+}
+
+// channelUpstreamModelsURL 返回 OpenAI 兼容上游的模型列表地址（按渠道类型选择各家路径）。
+// Ollama / Gemini 走各自的原生接口，不在此处处理，返回 ok=false。
+func channelUpstreamModelsURL(channel *model.Channel, baseURL string) (string, bool) {
+	switch channel.Type {
+	case constant.ChannelTypeOllama, constant.ChannelTypeGemini:
+		return "", false
+	case constant.ChannelTypeAli:
+		return fmt.Sprintf("%s/compatible-mode/v1/models", baseURL), true
+	case constant.ChannelTypeZhipu_v4:
+		if plan, ok := constant.ChannelSpecialBases[baseURL]; ok && plan.OpenAIBaseURL != "" {
+			return fmt.Sprintf("%s/models", plan.OpenAIBaseURL), true
+		}
+		return fmt.Sprintf("%s/api/paas/v4/models", baseURL), true
+	case constant.ChannelTypeVolcEngine:
+		if plan, ok := constant.ChannelSpecialBases[baseURL]; ok && plan.OpenAIBaseURL != "" {
+			return fmt.Sprintf("%s/v1/models", plan.OpenAIBaseURL), true
+		}
+		return fmt.Sprintf("%s/v1/models", baseURL), true
+	case constant.ChannelTypeMoonshot:
+		if plan, ok := constant.ChannelSpecialBases[baseURL]; ok && plan.OpenAIBaseURL != "" {
+			return fmt.Sprintf("%s/models", plan.OpenAIBaseURL), true
+		}
+		return fmt.Sprintf("%s/v1/models", baseURL), true
+	case constant.ChannelTypeXunfeiMaaS:
+		return fmt.Sprintf("%s/v2/models", baseURL), true
+	default:
+		return fmt.Sprintf("%s/v1/models", baseURL), true
+	}
 }
 
 func updateChannelUpstreamModelSettings(channel *model.Channel, settings dto.ChannelOtherSettings, updateModels bool) error {

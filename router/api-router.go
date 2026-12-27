@@ -241,6 +241,8 @@ func SetApiRouter(router *gin.Engine) {
 			channelRoute.GET("/test", controller.TestAllChannels)
 			channelRoute.GET("/test/:id", controller.TestChannel)
 			channelRoute.POST("/test/:id/detailed", controller.TestChannelDetailed)
+			channelRoute.POST("/test/:id/capability", controller.TestChannelCapability)
+			channelRoute.POST("/test/:id/capability/apply", controller.ApplyChannelCapabilityProbe)
 			channelRoute.GET("/update_balance", controller.UpdateAllChannelsBalance)
 			channelRoute.GET("/update_balance/:id", controller.UpdateChannelBalance)
 			channelRoute.POST("/", controller.AddChannel)

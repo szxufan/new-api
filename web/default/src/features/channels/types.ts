@@ -226,14 +226,19 @@ export interface ChannelTestResponse {
 }
 
 export type ChannelDetailedTestStatus =
-  'passed' | 'partial' | 'failed' | 'skipped'
+  | 'passed'
+  | 'partial'
+  | 'failed'
+  | 'skipped'
 
 /** 多模态子项 */
 export type ChannelDetailedModalityItem = 'image' | 'pdf' | 'audio' | 'video'
 
 /** 详细测试的子项，取值与后端 tests 参数一致 */
 export type ChannelDetailedTestItem =
-  'performance' | 'tool_call' | ChannelDetailedModalityItem
+  | 'performance'
+  | 'tool_call'
+  | ChannelDetailedModalityItem
 
 /** 子项未通过或被跳过的归类 */
 export type ChannelDetailedFailureReason =
@@ -313,6 +318,187 @@ export interface ChannelDetailedTestResponse {
   success: boolean
   message?: string
   data?: ChannelDetailedTestResult
+}
+
+/** 能力探测的步骤，取值与后端 step.kind 一致 */
+export type ChannelCapabilityProbeKind =
+  | 'metadata'
+  | 'endpoint'
+  | 'modality'
+  | 'reasoning'
+  | 'max_output'
+  | 'context'
+
+export type ChannelCapabilityProbeStep = {
+  kind: ChannelCapabilityProbeKind
+  endpoint_types?: string[]
+  item?: 'image' | 'video'
+  levels?: string[]
+  prompt_chars?: number
+}
+
+/** 上游 /models 接口给出的能力提示，0 表示未提供 */
+export interface ChannelCapabilityHints {
+  context_length: number
+  max_output_tokens: number
+}
+
+export interface ChannelCapabilityExistingMeta {
+  id: number
+  context_length: number
+  max_output_tokens: number
+  support_image_input: boolean
+  support_video_input: boolean
+  reasoning_options: string[]
+  endpoints: string[]
+  status: number
+  sync_official: number
+}
+
+export interface ChannelCapabilityMetadataResult {
+  hints: ChannelCapabilityHints
+  upstream_name?: string
+  upstream_error?: string
+  existing?: ChannelCapabilityExistingMeta
+  existing_error?: string
+}
+
+export type ChannelCapabilityEndpointStatus =
+  | 'supported'
+  | 'unsupported'
+  | 'inconclusive'
+
+export interface ChannelCapabilityEndpointResult {
+  type: string
+  status: ChannelCapabilityEndpointStatus
+  status_code?: number
+  error_code?: string
+  message?: string
+  duration_ms: number
+}
+
+export interface ChannelCapabilityModalityResult {
+  item: 'image' | 'video'
+  supported: boolean
+  status: ChannelDetailedTestStatus
+  failure_reason?: string
+  error?: string
+  duration_ms: number
+}
+
+export interface ChannelCapabilityReasoningLevel {
+  level: string
+  accepted: boolean
+  reasoning_tokens: number
+  message?: string
+}
+
+export interface ChannelCapabilityReasoningResult {
+  levels: ChannelCapabilityReasoningLevel[]
+  /** null 表示证据不足，不写入 */
+  options: string[] | null
+  confidence: 'verified' | 'none' | 'uncertain'
+  error?: string
+}
+
+/** 搜索过程中的一次请求记录 */
+export interface ChannelCapabilityTrace {
+  label: string
+  accepted: boolean
+  tokens: number
+  reported_tokens?: number
+  reported_limit?: number
+  status_code?: number
+  message?: string
+  duration_ms: number
+}
+
+/** 上限类指标的来源 */
+export type ChannelCapabilitySource =
+  | 'upstream_metadata'
+  | 'error_message'
+  | 'binary_search'
+  | 'functional_test'
+
+export interface ChannelCapabilityLimitResult {
+  /** null 表示未能确定上限，此时 lower_bound 为已验证的最小值 */
+  value: number | null
+  source?: ChannelCapabilitySource
+  lower_bound?: number
+  error?: string
+  trace: ChannelCapabilityTrace[]
+}
+
+/** 上下文探测的单次请求结果；搜索循环由前端驱动 */
+export interface ChannelCapabilityContextStep {
+  accepted: boolean
+  prompt_chars: number
+  prompt_tokens?: number
+  reported_tokens?: number
+  reported_limit?: number
+  status_code?: number
+  /** 失败原因不是上下文超限（请求体过大、限流、网络错误），应停止搜索 */
+  inconclusive?: boolean
+  message?: string
+  duration_ms: number
+}
+
+export interface ChannelCapabilityProbeResult {
+  model: string
+  upstream_model?: string
+  kind: ChannelCapabilityProbeKind
+  duration_ms: number
+  metadata?: ChannelCapabilityMetadataResult
+  endpoints?: ChannelCapabilityEndpointResult[]
+  modality?: ChannelCapabilityModalityResult
+  reasoning?: ChannelCapabilityReasoningResult
+  max_output?: ChannelCapabilityLimitResult
+  context?: ChannelCapabilityContextStep
+}
+
+export interface ChannelCapabilityProbeResponse {
+  success: boolean
+  message?: string
+  data?: ChannelCapabilityProbeResult
+}
+
+/** 需要写入的能力字段；缺省表示不改动 */
+export interface ChannelCapabilityApplyFields {
+  context_length?: number
+  max_output_tokens?: number
+  support_image_input?: boolean
+  support_video_input?: boolean
+  /** 空数组表示清空 */
+  reasoning_options?: string[]
+  /** 与已有端点取并集 */
+  endpoints?: string[]
+}
+
+export interface ChannelCapabilityApplyModel {
+  model_name: string
+  create_if_missing?: boolean
+  fields: ChannelCapabilityApplyFields
+}
+
+export type ChannelCapabilityApplyAction =
+  | 'created'
+  | 'updated'
+  | 'unchanged'
+  | 'skipped'
+  | 'error'
+
+export interface ChannelCapabilityApplyResult {
+  model_name: string
+  action: ChannelCapabilityApplyAction
+  id?: number
+  message?: string
+  changes?: Record<string, { from: unknown; to: unknown }>
+}
+
+export interface ChannelCapabilityApplyResponse {
+  success: boolean
+  message?: string
+  data?: { results?: ChannelCapabilityApplyResult[] }
 }
 
 export interface ChannelBalanceResponse {

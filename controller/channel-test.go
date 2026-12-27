@@ -72,6 +72,12 @@ type channelTestOptions struct {
 	observer           channelTestResponseObserver
 	logContent         string
 	retainResponseBody bool
+	// allowUnpriced：模型未配置价格时仍继续请求，且不计费、不记录消费日志（供能力探测使用）
+	allowUnpriced bool
+	// skipLog：请求成功后不记录消费日志（微小验证请求，避免刷日志）
+	skipLog bool
+	// quietErrors：上游返回非 200 时不写 SysError（预期内的失败，如端点探测）
+	quietErrors bool
 }
 
 func normalizeChannelTestEndpoint(channel *model.Channel, modelName, endpointType string) string {
@@ -418,12 +424,19 @@ func runChannelTest(channel *model.Channel, testUserID int, testModel string, en
 	//logInfo.ApiKey = ""
 	common.SysLog(fmt.Sprintf("testing channel %d with model %s , info %+v ", channel.Id, testModel, info.ToString()))
 
-	priceData, err := helper.ModelPriceHelper(c, info, 0, request.GetTokenCountMeta())
-	if err != nil {
-		return testResult{
-			context:     c,
-			localErr:    err,
-			newAPIError: types.NewError(err, types.ErrorCodeModelPriceError, types.ErrOptionWithStatusCode(http.StatusBadRequest)),
+	priceData, priceErr := helper.ModelPriceHelper(c, info, 0, request.GetTokenCountMeta())
+	unpriced := false
+	if priceErr != nil {
+		// 能力探测允许在模型未配置价格时继续：不计费、不记录消费日志
+		if options.allowUnpriced && errors.Is(priceErr, helper.ErrModelPriceNotConfigured) {
+			unpriced = true
+			common.SysLog(fmt.Sprintf("channel test continues without price for model %s (allowUnpriced)", testModel))
+		} else {
+			return testResult{
+				context:     c,
+				localErr:    priceErr,
+				newAPIError: types.NewError(priceErr, types.ErrorCodeModelPriceError, types.ErrOptionWithStatusCode(http.StatusBadRequest)),
+			}
 		}
 	}
 
@@ -611,19 +624,22 @@ func runChannelTest(channel *model.Channel, testUserID int, testModel string, en
 		httpResp = resp.(*http.Response)
 		if httpResp.StatusCode != http.StatusOK {
 			err := service.RelayErrorHandler(c.Request.Context(), httpResp, true)
-			requestURL, _ := adaptor.GetRequestURL(info)
-			common.SysError(fmt.Sprintf(
-				"channel test bad response: channel_id=%d name=%s type=%d model=%s endpoint_type=%s base_url=%s request_url=%s status=%d err=%v",
-				channel.Id,
-				channel.Name,
-				channel.Type,
-				testModel,
-				endpointType,
-				info.ChannelBaseUrl,
-				requestURL,
-				httpResp.StatusCode,
-				err,
-			))
+			// 预期内的失败（如端点探测）不写错误日志
+			if !options.quietErrors {
+				requestURL, _ := adaptor.GetRequestURL(info)
+				common.SysError(fmt.Sprintf(
+					"channel test bad response: channel_id=%d name=%s type=%d model=%s endpoint_type=%s base_url=%s request_url=%s status=%d err=%v",
+					channel.Id,
+					channel.Name,
+					channel.Type,
+					testModel,
+					endpointType,
+					info.ChannelBaseUrl,
+					requestURL,
+					httpResp.StatusCode,
+					err,
+				))
+			}
 			return testResult{
 				context:     c,
 				localErr:    err,
@@ -694,6 +710,15 @@ func runChannelTest(channel *model.Channel, testUserID int, testModel string, en
 		}
 	}
 	info.SetEstimatePromptTokens(usage.PromptTokens)
+
+	if unpriced || options.skipLog {
+		// 不计费、不记录消费日志（未配置价格的探测请求 / 微小验证请求）
+		return testResult{
+			context:            c,
+			fingerprint:        fingerprint,
+			embeddingDimension: embeddingDimension,
+		}
+	}
 
 	quota, tieredResult := settleTestQuota(info, priceData, usage)
 	tok := time.Now()
