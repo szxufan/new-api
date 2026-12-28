@@ -207,3 +207,166 @@ func mustField(v interface{}, name string) reflect.StructField {
 	}
 	return f
 }
+
+type testConfigWithStringSlice struct {
+	AllowedPorts []string `json:"allowed_ports"`
+}
+
+func TestUpdateConfigFromMap_StringSliceAcceptsNumericArray(t *testing.T) {
+	// 复现前端曾提交 allowed_ports: [80,443,8080,8443,8000] 的场景：
+	// 直接反序列化到 []string 会失败，需宽松转换为字符串切片。
+	cfg := &testConfigWithStringSlice{}
+	err := UpdateConfigFromMap(cfg, map[string]string{
+		"allowed_ports": `[80,443,8080,8443,8000]`,
+	})
+	if err != nil {
+		t.Fatalf("UpdateConfigFromMap failed: %v", err)
+	}
+
+	want := []string{"80", "443", "8080", "8443", "8000"}
+	if !reflect.DeepEqual(cfg.AllowedPorts, want) {
+		t.Fatalf("AllowedPorts = %v, want %v", cfg.AllowedPorts, want)
+	}
+}
+
+func TestUpdateConfigFromMap_StringSliceAcceptsStringArray(t *testing.T) {
+	cfg := &testConfigWithStringSlice{AllowedPorts: []string{"443"}}
+	err := UpdateConfigFromMap(cfg, map[string]string{
+		"allowed_ports": `["80","443","8000-9000"]`,
+	})
+	if err != nil {
+		t.Fatalf("UpdateConfigFromMap failed: %v", err)
+	}
+
+	want := []string{"80", "443", "8000-9000"}
+	if !reflect.DeepEqual(cfg.AllowedPorts, want) {
+		t.Fatalf("AllowedPorts = %v, want %v", cfg.AllowedPorts, want)
+	}
+}
+
+func TestUpdateConfigFromMap_StringSliceKeepsValueOnUnsupportedElements(t *testing.T) {
+	// 对象/数组等非标量元素无法转成字符串，应保持原值不变而不是写入非法数据。
+	cfg := &testConfigWithStringSlice{AllowedPorts: []string{"443"}}
+	err := UpdateConfigFromMap(cfg, map[string]string{
+		"allowed_ports": `[{"port":8000}]`,
+	})
+	if err != nil {
+		t.Fatalf("UpdateConfigFromMap failed: %v", err)
+	}
+
+	want := []string{"443"}
+	if !reflect.DeepEqual(cfg.AllowedPorts, want) {
+		t.Fatalf("AllowedPorts = %v, want %v (invalid array must not overwrite)", cfg.AllowedPorts, want)
+	}
+}
+
+func TestUpdateConfigFromMap_StringSliceKeepsValueOnMixedInvalidArray(t *testing.T) {
+	// 混合数组首个元素可解析、后续元素非法时，原值也不能被部分覆盖。
+	cfg := &testConfigWithStringSlice{AllowedPorts: []string{"443"}}
+	err := UpdateConfigFromMap(cfg, map[string]string{
+		"allowed_ports": `["80",{"port":8000}]`,
+	})
+	if err != nil {
+		t.Fatalf("UpdateConfigFromMap failed: %v", err)
+	}
+
+	want := []string{"443"}
+	if !reflect.DeepEqual(cfg.AllowedPorts, want) {
+		t.Fatalf("AllowedPorts = %v, want %v (invalid array must not overwrite)", cfg.AllowedPorts, want)
+	}
+}
+
+func TestUpdateConfigFromMap_StringSliceEmptyArray(t *testing.T) {
+	cfg := &testConfigWithStringSlice{AllowedPorts: []string{"443"}}
+	err := UpdateConfigFromMap(cfg, map[string]string{
+		"allowed_ports": `[]`,
+	})
+	if err != nil {
+		t.Fatalf("UpdateConfigFromMap failed: %v", err)
+	}
+
+	if len(cfg.AllowedPorts) != 0 {
+		t.Fatalf("AllowedPorts = %v, want empty", cfg.AllowedPorts)
+	}
+}
+
+func TestParseStringSliceLoose(t *testing.T) {
+	cases := []struct {
+		raw   string
+		want  []string
+		valid bool
+	}{
+		{raw: `[80,443]`, want: []string{"80", "443"}, valid: true},
+		{raw: `["80","443"]`, want: []string{"80", "443"}, valid: true},
+		{raw: `[true,8000]`, want: []string{"true", "8000"}, valid: true},
+		{raw: `[1.5]`, want: []string{"1.5"}, valid: true},
+		{raw: `[]`, want: []string{}, valid: true},
+		{raw: `[null]`, valid: false},
+		{raw: `[{"port":80}]`, valid: false},
+		{raw: `not-json`, valid: false},
+	}
+	for _, c := range cases {
+		got, err := parseStringSliceLoose(c.raw)
+		if c.valid {
+			if err != nil {
+				t.Errorf("parseStringSliceLoose(%q) unexpected error: %v", c.raw, err)
+				continue
+			}
+			if !reflect.DeepEqual(got, c.want) {
+				t.Errorf("parseStringSliceLoose(%q) = %v, want %v", c.raw, got, c.want)
+			}
+			continue
+		}
+		if err == nil {
+			t.Errorf("parseStringSliceLoose(%q) = %v, want error", c.raw, got)
+		}
+	}
+}
+
+type testNestedPolicy struct {
+	Enabled    bool  `json:"enabled"`
+	ChannelIDs []int `json:"channel_ids"`
+}
+
+type testConfigWithStruct struct {
+	Policy testNestedPolicy `json:"policy"`
+}
+
+func TestUpdateConfigFromMap_StructKeepsValueOnPartialInvalid(t *testing.T) {
+	// JSON 中前一个字段合法、后一个字段类型非法时，原结构体不能被部分覆盖。
+	cfg := &testConfigWithStruct{
+		Policy: testNestedPolicy{Enabled: true, ChannelIDs: []int{1, 2}},
+	}
+	err := UpdateConfigFromMap(cfg, map[string]string{
+		"policy": `{"enabled":false,"channel_ids":["not-int"]}`,
+	})
+	if err != nil {
+		t.Fatalf("UpdateConfigFromMap failed: %v", err)
+	}
+
+	if !cfg.Policy.Enabled {
+		t.Fatalf("Policy.Enabled = false, want true (invalid struct must not partially overwrite)")
+	}
+	if !reflect.DeepEqual(cfg.Policy.ChannelIDs, []int{1, 2}) {
+		t.Fatalf("Policy.ChannelIDs = %v, want [1 2]", cfg.Policy.ChannelIDs)
+	}
+}
+
+func TestUpdateConfigFromMap_StructValidJSONUpdates(t *testing.T) {
+	cfg := &testConfigWithStruct{
+		Policy: testNestedPolicy{Enabled: true, ChannelIDs: []int{1}},
+	}
+	err := UpdateConfigFromMap(cfg, map[string]string{
+		"policy": `{"enabled":false,"channel_ids":[3,4]}`,
+	})
+	if err != nil {
+		t.Fatalf("UpdateConfigFromMap failed: %v", err)
+	}
+
+	if cfg.Policy.Enabled {
+		t.Fatalf("Policy.Enabled = true, want false")
+	}
+	if !reflect.DeepEqual(cfg.Policy.ChannelIDs, []int{3, 4}) {
+		t.Fatalf("Policy.ChannelIDs = %v, want [3 4]", cfg.Policy.ChannelIDs)
+	}
+}

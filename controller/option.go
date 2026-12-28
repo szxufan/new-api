@@ -119,6 +119,25 @@ type OptionUpdateRequest struct {
 	Value any    `json:"value"`
 }
 
+// normalizeOptionValue 将请求中的配置值统一转为字符串：
+// 标量按原格式转换；数组/对象序列化为 JSON，避免 fmt.Sprintf("%v") 产出 "[80 443]" 这类非 JSON 文本。
+func normalizeOptionValue(value any) string {
+	switch v := value.(type) {
+	case string:
+		return v
+	case bool, int, float64:
+		return common.Interface2String(v)
+	case nil:
+		return ""
+	default:
+		jsonBytes, err := common.Marshal(v)
+		if err != nil {
+			return fmt.Sprintf("%v", v)
+		}
+		return string(jsonBytes)
+	}
+}
+
 func UpdateOption(c *gin.Context) {
 	var option OptionUpdateRequest
 	err := common.DecodeJson(c.Request.Body, &option)
@@ -129,16 +148,7 @@ func UpdateOption(c *gin.Context) {
 		})
 		return
 	}
-	switch option.Value.(type) {
-	case bool:
-		option.Value = common.Interface2String(option.Value.(bool))
-	case float64:
-		option.Value = common.Interface2String(option.Value.(float64))
-	case int:
-		option.Value = common.Interface2String(option.Value.(int))
-	default:
-		option.Value = fmt.Sprintf("%v", option.Value)
-	}
+	option.Value = normalizeOptionValue(option.Value)
 	switch option.Key {
 	case "QuotaForInviter", "QuotaForInvitee":
 		if isPositiveOptionValue(option.Value.(string)) && !operation_setting.IsPaymentComplianceConfirmed() {

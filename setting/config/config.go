@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"strconv"
 	"strings"
@@ -227,6 +228,7 @@ func updateConfigFromMap(config interface{}, configMap map[string]string) error 
 		case reflect.Bool:
 			boolValue, err := strconv.ParseBool(strValue)
 			if err != nil {
+				logConfigFieldParseError(key, err)
 				continue
 			}
 			field.SetBool(boolValue)
@@ -236,6 +238,7 @@ func updateConfigFromMap(config interface{}, configMap map[string]string) error 
 				// 兼容 float 格式的字符串（如 "2.000000"）
 				floatValue, fErr := strconv.ParseFloat(strValue, 64)
 				if fErr != nil {
+					logConfigFieldParseError(key, fErr)
 					continue
 				}
 				intValue = int64(floatValue)
@@ -247,6 +250,7 @@ func updateConfigFromMap(config interface{}, configMap map[string]string) error 
 				// 兼容 float 格式的字符串
 				floatValue, fErr := strconv.ParseFloat(strValue, 64)
 				if fErr != nil || floatValue < 0 {
+					logConfigFieldParseError(key, fmt.Errorf("invalid uint value %q", strValue))
 					continue
 				}
 				uintValue = uint64(floatValue)
@@ -255,6 +259,7 @@ func updateConfigFromMap(config interface{}, configMap map[string]string) error 
 		case reflect.Float32, reflect.Float64:
 			floatValue, err := strconv.ParseFloat(strValue, 64)
 			if err != nil {
+				logConfigFieldParseError(key, err)
 				continue
 			}
 			field.SetFloat(floatValue)
@@ -270,6 +275,7 @@ func updateConfigFromMap(config interface{}, configMap map[string]string) error 
 				// 反序列化到指针指向的值
 				err := json.Unmarshal([]byte(strValue), field.Interface())
 				if err != nil {
+					logConfigFieldParseError(key, err)
 					continue
 				}
 			}
@@ -279,18 +285,71 @@ func updateConfigFromMap(config interface{}, configMap map[string]string) error 
 			// are properly cleared.
 			fresh := reflect.New(field.Type())
 			if err := json.Unmarshal([]byte(strValue), fresh.Interface()); err != nil {
+				logConfigFieldParseError(key, err)
 				continue
 			}
 			field.Set(fresh.Elem())
-		case reflect.Slice, reflect.Struct:
-			err := json.Unmarshal([]byte(strValue), field.Addr().Interface())
-			if err != nil {
+		case reflect.Slice:
+			// 先反序列化到临时值，避免解析失败时原切片被部分覆盖
+			fresh := reflect.New(field.Type())
+			if err := json.Unmarshal([]byte(strValue), fresh.Interface()); err != nil {
+				// 字符串切片兼容数字/布尔等标量数组：如前端曾把 allowed_ports 提交为
+				// [80,443,8080,8443,8000]，直接反序列化到 []string 会失败并被静默丢弃，
+				// 导致配置看似保存成功但实际未生效。
+				if field.Type().Elem().Kind() == reflect.String {
+					if converted, convErr := parseStringSliceLoose(strValue); convErr == nil {
+						slice := reflect.MakeSlice(field.Type(), len(converted), len(converted))
+						for i, item := range converted {
+							slice.Index(i).SetString(item)
+						}
+						field.Set(slice)
+						continue
+					}
+				}
+				logConfigFieldParseError(key, err)
 				continue
 			}
+			field.Set(fresh.Elem())
+		case reflect.Struct:
+			// 先反序列化到临时值，避免解析失败时原结构体被部分覆盖
+			fresh := reflect.New(field.Type())
+			if err := json.Unmarshal([]byte(strValue), fresh.Interface()); err != nil {
+				logConfigFieldParseError(key, err)
+				continue
+			}
+			field.Set(fresh.Elem())
 		}
 	}
 
 	return nil
+}
+
+// logConfigFieldParseError 记录配置字段解析失败，避免配置更新被静默丢弃。
+func logConfigFieldParseError(key string, err error) {
+	common.SysError("failed to parse config field " + key + ": " + err.Error())
+}
+
+// parseStringSliceLoose 将 JSON 数组宽松解析为字符串切片，兼容数字/布尔等标量元素
+// （数字按原值转字符串，不产生科学计数法）。元素为对象、数组或 null 时返回错误。
+func parseStringSliceLoose(raw string) ([]string, error) {
+	var items []any
+	if err := common.Unmarshal([]byte(raw), &items); err != nil {
+		return nil, err
+	}
+	result := make([]string, 0, len(items))
+	for _, item := range items {
+		switch v := item.(type) {
+		case string:
+			result = append(result, v)
+		case float64:
+			result = append(result, strconv.FormatFloat(v, 'f', -1, 64))
+		case bool:
+			result = append(result, strconv.FormatBool(v))
+		default:
+			return nil, fmt.Errorf("unsupported element type %T", item)
+		}
+	}
+	return result, nil
 }
 
 // ConfigToMap 将配置对象转换为map（导出函数）
