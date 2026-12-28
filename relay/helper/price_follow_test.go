@@ -158,6 +158,88 @@ func TestModelPriceHelperFollowCycleFallsThrough(t *testing.T) {
 	require.Error(t, err)
 }
 
+// 按次计费（视频/任务）跟随按次价格目标：按目标价格 × 系数计费
+func TestModelPriceHelperPerCallFollowPriceTarget(t *testing.T) {
+	withFollowTestEnv(t, map[string]string{
+		"billing_setting.billing_follow": `{"follow-percall-price-model":{"target_model":"target-percall-price-model","coefficient":2}}`,
+	})
+	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"target-percall-price-model":0.5}`))
+
+	ctx := newFollowTestContext(t)
+	info := &relaycommon.RelayInfo{
+		OriginModelName: "follow-percall-price-model",
+		UserGroup:       "default",
+		UsingGroup:      "default",
+	}
+
+	priceData, err := ModelPriceHelperPerCall(ctx, info)
+	require.NoError(t, err)
+	require.True(t, priceData.UsePrice)
+	require.InDelta(t, 1.0, priceData.ModelPrice, 1e-9)
+	require.Equal(t, int(1.0*common.QuotaPerUnit), priceData.Quota)
+}
+
+// 按次计费跟随按量倍率目标：按目标倍率 × 系数预扣一半
+func TestModelPriceHelperPerCallFollowRatioTarget(t *testing.T) {
+	withFollowTestEnv(t, map[string]string{
+		"billing_setting.billing_follow": `{"follow-percall-ratio-model":{"target_model":"target-percall-ratio-model","coefficient":1.5}}`,
+	})
+	require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(`{"target-percall-ratio-model":2}`))
+
+	ctx := newFollowTestContext(t)
+	info := &relaycommon.RelayInfo{
+		OriginModelName: "follow-percall-ratio-model",
+		UserGroup:       "default",
+		UsingGroup:      "default",
+	}
+
+	priceData, err := ModelPriceHelperPerCall(ctx, info)
+	require.NoError(t, err)
+	require.False(t, priceData.UsePrice)
+	require.InDelta(t, 3.0, priceData.ModelRatio, 1e-9)
+	require.InDelta(t, -1.0, priceData.ModelPrice, 1e-9)
+	require.Equal(t, int(3.0/2*common.QuotaPerUnit), priceData.Quota)
+}
+
+// 按次计费跟随链：多级系数相乘
+func TestModelPriceHelperPerCallFollowChainMultipliesCoefficients(t *testing.T) {
+	withFollowTestEnv(t, map[string]string{
+		"billing_setting.billing_follow": `{"follow-percall-chain-a":{"target_model":"follow-percall-chain-b","coefficient":2},"follow-percall-chain-b":{"target_model":"target-percall-chain-model","coefficient":0.5}}`,
+	})
+	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"target-percall-chain-model":0.8}`))
+
+	ctx := newFollowTestContext(t)
+	info := &relaycommon.RelayInfo{
+		OriginModelName: "follow-percall-chain-a",
+		UserGroup:       "default",
+		UsingGroup:      "default",
+	}
+
+	priceData, err := ModelPriceHelperPerCall(ctx, info)
+	require.NoError(t, err)
+	require.True(t, priceData.UsePrice)
+	// 0.8 × 2 × 0.5 = 0.8
+	require.InDelta(t, 0.8, priceData.ModelPrice, 1e-9)
+	require.Equal(t, int(0.8*common.QuotaPerUnit), priceData.Quota)
+}
+
+// 按次计费跟随未配置价格的目标：报「价格未配置」
+func TestModelPriceHelperPerCallFollowUnpricedTarget(t *testing.T) {
+	withFollowTestEnv(t, map[string]string{
+		"billing_setting.billing_follow": `{"follow-percall-orphan-model":{"target_model":"orphan-percall-target-model","coefficient":1}}`,
+	})
+
+	ctx := newFollowTestContext(t)
+	info := &relaycommon.RelayInfo{
+		OriginModelName: "follow-percall-orphan-model",
+		UserGroup:       "default",
+		UsingGroup:      "default",
+	}
+
+	_, err := ModelPriceHelperPerCall(ctx, info)
+	require.ErrorIs(t, err, ErrModelPriceNotConfigured)
+}
+
 func TestHasModelBillingConfigFollow(t *testing.T) {
 	withFollowTestEnv(t, map[string]string{
 		"billing_setting.billing_follow": `{"follow-known-model":{"target_model":"target-token-model","coefficient":1}}`,

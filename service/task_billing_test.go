@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
@@ -815,6 +816,47 @@ func TestRecalculateTaskQuotaByTokensAppliesChannelPriceFactors(t *testing.T) {
 	assert.Equal(t, 2000, task.Quota)
 	assert.Equal(t, initQuota-(2000-preConsumed), getUserQuota(t, userID))
 	assert.Equal(t, tokenRemain-(2000-preConsumed), getTokenRemainQuota(t, tokenID))
+}
+
+// 跟随计费：token 重算应按跟随目标的倍率 × 累计系数计费
+func TestRecalculateTaskQuotaByTokensFollowTarget(t *testing.T) {
+	truncate(t)
+	ctx := context.Background()
+
+	const userID, tokenID, channelID = 35, 35, 35
+	const initQuota, preConsumed = 100000, 1000
+	const tokenRemain = 100000
+
+	seedUser(t, userID, initQuota)
+	seedToken(t, tokenID, userID, "sk-recalc-follow", tokenRemain)
+	seedChannel(t, channelID)
+
+	saved := map[string]string{}
+	require.NoError(t, config.GlobalConfig.SaveToDB(func(key, value string) error {
+		saved[key] = value
+		return nil
+	}))
+	savedRatio := ratio_setting.ModelRatio2JSONString()
+	t.Cleanup(func() {
+		require.NoError(t, config.GlobalConfig.LoadFromDB(saved))
+		require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(savedRatio))
+	})
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+		"billing_setting.billing_follow": `{"follow-task-model":{"target_model":"target-task-model","coefficient":2}}`,
+	}))
+	require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(`{"target-task-model":2}`))
+
+	task := makeTask(userID, channelID, preConsumed, tokenID, BillingSourceWallet, 0)
+	task.Properties.OriginModelName = "follow-task-model"
+	task.PrivateData.BillingContext.OriginModelName = "follow-task-model"
+	task.SubmitTime = time.Now().Unix()
+
+	RecalculateTaskQuotaByTokens(ctx, task, 1000)
+
+	// actualQuota = 1000 × targetRatio(2) × coefficient(2) × groupRatio(1) × 1 × channelOverall(1) = 4000
+	assert.Equal(t, 4000, task.Quota)
+	assert.Equal(t, initQuota-(4000-preConsumed), getUserQuota(t, userID))
+	assert.Equal(t, tokenRemain-(4000-preConsumed), getTokenRemainQuota(t, tokenID))
 }
 
 func TestSettle_AdaptorAdjustAppliesChannelPriceFactors(t *testing.T) {

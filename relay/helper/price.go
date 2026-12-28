@@ -199,19 +199,28 @@ func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (types
 	groupRatioInfo := HandleGroupRatio(c, info)
 	channelFactors := relaycommon.ResolveChannelPriceFactors(c, info)
 
-	modelPrice, success := ratio_setting.GetModelPrice(info.OriginModelName, true)
+	// 跟随计费：按跟随目标的价格/倍率计费，再乘以累计系数
+	// （与 ModelPriceHelper 的 follow 语义保持一致，避免视频等按次任务报「价格未配置」）
+	billingModel := info.OriginModelName
+	coefficient := 1.0
+	if targetModel, coef, isFollow := billing_setting.ResolveFollow(info.OriginModelName); isFollow {
+		billingModel = targetModel
+		coefficient = coef
+	}
+
+	modelPrice, success := ratio_setting.GetModelPrice(billingModel, true)
 	usePrice := success
 	var modelRatio float64
 
 	if !success {
-		defaultPrice, ok := ratio_setting.GetDefaultModelPriceMap()[info.OriginModelName]
+		defaultPrice, ok := ratio_setting.GetDefaultModelPriceMap()[billingModel]
 		if ok {
 			modelPrice = defaultPrice
 			usePrice = true
 		} else {
 			var ratioSuccess bool
 			var matchName string
-			modelRatio, ratioSuccess, matchName = ratio_setting.GetModelRatio(info.OriginModelName)
+			modelRatio, ratioSuccess, matchName = ratio_setting.GetModelRatio(billingModel)
 			if !ratioSuccess {
 				if priceCoefficientIsZero(groupRatioInfo, channelFactors) {
 					// 价格系数为 0 时最终费用恒为 0，日志按 0 倍率展示
@@ -221,6 +230,13 @@ func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (types
 				}
 			}
 		}
+	}
+
+	// 跟随系数作用在目标价格/倍率上（未配置跟随时为 1，与旧公式等价）
+	if usePrice {
+		modelPrice *= coefficient
+	} else {
+		modelRatio *= coefficient
 	}
 
 	var quota int

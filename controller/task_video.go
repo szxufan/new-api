@@ -16,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 )
 
@@ -156,10 +157,18 @@ func updateVideoSingleTask(ctx context.Context, adaptor channel.TaskAdaptor, cha
 			var taskData map[string]interface{}
 			if err := json.Unmarshal(task.Data, &taskData); err == nil {
 				if modelName, ok := taskData["model"].(string); ok && modelName != "" {
+					// 跟随计费：按跟随目标的倍率 × 累计系数重算
+					lookupModel := modelName
+					coefficient := 1.0
+					if target, coef, ok := billing_setting.ResolveFollow(modelName); ok {
+						lookupModel = target
+						coefficient = coef
+					}
 					// 获取模型价格和倍率
-					modelRatio, hasRatioSetting, _ := ratio_setting.GetModelRatio(modelName)
+					modelRatio, hasRatioSetting, _ := ratio_setting.GetModelRatio(lookupModel)
 					// 只有配置了倍率(非固定价格)时才按 token 重新计费
 					if hasRatioSetting && modelRatio > 0 {
+						modelRatio *= coefficient
 						// 获取用户和组的倍率信息
 						group := task.Group
 						if group == "" {
