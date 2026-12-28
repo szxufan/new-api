@@ -491,6 +491,7 @@ export const STATIC_I18N_KEYS = [
   'Upstream model metadata',
   'Image and video input',
   'Doubling',
+  'Fixed step',
   'Binary search',
   'Confirm',
   'Functional test',

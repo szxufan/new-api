@@ -578,12 +578,21 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 		}
 	}
 
+	// 发送前先按模型映射/适配结果尝试写入 X-Served-By，便于流式/保活响应提前带上
+	service.SetXServedByHeader(c, info)
+
 	resp, err := client.Do(req)
 	if err != nil {
+		if c != nil && c.Writer != nil {
+			c.Writer.Header().Del(common2.UpstreamServedByHeader)
+		}
 		logger.LogError(c, "do request failed: "+err.Error())
 		return nil, types.NewError(err, types.ErrorCodeDoRequestFailed, types.ErrOptionWithHideErrMsg("upstream error: do request failed"))
 	}
 	if resp == nil {
+		if c != nil && c.Writer != nil {
+			c.Writer.Header().Del(common2.UpstreamServedByHeader)
+		}
 		return nil, errors.New("resp is nil")
 	}
 
@@ -592,6 +601,13 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	}
 	// 记录上游返回的实际服务模型（与当前请求模型不一致时由 SetServedByModel 过滤）
 	info.SetServedByModel(resp.Header.Get(common2.UpstreamServedByHeader))
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		// 上游成功响应后按映射后的实际模型刷新响应头（上游 X-Served-By 仅记录日志，不返回客户端）
+		service.SetXServedByHeader(c, info)
+	} else if c != nil && c.Writer != nil {
+		// 非成功响应不向客户端暴露模型信息
+		c.Writer.Header().Del(common2.UpstreamServedByHeader)
+	}
 
 	_ = req.Body.Close()
 	_ = c.Request.Body.Close()

@@ -143,6 +143,11 @@ export function saveCapabilityProbeItems(items: CapabilityProbeItem[]) {
 export const CONTEXT_PROBE_START_TOKENS = 16384
 export const CONTEXT_PROBE_CAP_TOKENS = 1048576
 export const CAPABILITY_PROBE_PRECISION = 0.01
+// 单次请求耗时达到该值后不再倍增：下一档的耗时会翻倍，很可能超过后端单次请求的 90 秒超时，
+// 改为固定步长增长，每步只比上一次多一点点
+export const CONTEXT_PROBE_SLOW_RESPONSE_MS = 30000
+// 慢响应后每步增加的 token 数（触发时已验证值更小则按已验证值走，避免一步跨得比倍增还大）
+export const CONTEXT_PROBE_FIXED_STEP_TOKENS = 32768
 // 报错里解析出的上限至少要达到这个量级，才认为是上限而不是状态码等杂讯
 export const MIN_CONTEXT_LIMIT = 1000
 // 字符 → token 的初始比例（探测用的英文填充文本约 5 字符 / token）。
@@ -159,7 +164,8 @@ const MAX_CHARS_PER_TOKEN = 12
 // 而是在生成请求长度时截断到此上限
 const MAX_PROBE_CHARS = 8000000
 
-export type ContextTraceStage = 'doubling' | 'binary' | 'confirm'
+// doubling 倍增、fixed 慢响应后的固定步长增长、binary 二分、confirm 对齐值确认
+export type ContextTraceStage = 'doubling' | 'fixed' | 'binary' | 'confirm'
 
 /** 搜索过程中的一次请求记录 */
 export interface ContextTraceEntry {
@@ -281,9 +287,10 @@ function charsForTokens(tokens: number, charsPerToken: number): number {
 }
 
 /**
- * 上下文上限搜索：倍增（16K → 1M）→ 被拒报错含上限则直接采用 → 在最后接受值与首个拒绝值之间
- * 二分到 1% 精度 → 对齐到 1024 / 1000 的整数倍 → 对齐值高于已验证值时再发一次确认请求。
- * 失败原因不是上下文超限（请求体过大、限流、网络错误）时停止搜索并保留已验证值。
+ * 上下文上限搜索：倍增（16K → 1M；某次响应耗时达到慢响应阈值后不再倍增，改为固定步长增长）→
+ * 被拒报错含上限则直接采用 → 在最后接受值与首个拒绝值之间二分到 1% 精度 →
+ * 对齐到 1024 / 1000 的整数倍 → 对齐值高于已验证值时再发一次确认请求。
+ * 失败原因不是上下文超限（请求体过大、限流、网络错误、超时）时停止搜索并保留已验证值。
  */
 export async function searchContextLimit(
   request: ContextProbeRequest,
@@ -370,10 +377,13 @@ export async function searchContextLimit(
     }
   }
 
-  // ① 倍增
-  for (let target = CONTEXT_PROBE_START_TOKENS; ; target *= 2) {
+  // ① 倍增；某次耗时达到慢响应阈值后改为固定步长增长（阶段记为 fixed）
+  let target = CONTEXT_PROBE_START_TOKENS
+  // 0 表示仍在倍增阶段；大于 0 表示已切换为固定步长
+  let fixedStep = 0
+  for (;;) {
     const probed = Math.min(target, CONTEXT_PROBE_CAP_TOKENS)
-    const entry = await probe('doubling', probed)
+    const entry = await probe(fixedStep > 0 ? 'fixed' : 'doubling', probed)
     if (entry.inconclusive) return stopInconclusive(entry.message)
     if (entry.accepted) {
       lowerBound = Math.max(lowerBound, entry.tokens)
@@ -387,6 +397,13 @@ export async function searchContextLimit(
           trace,
         }
       }
+      if (
+        fixedStep === 0 &&
+        entry.durationMs >= CONTEXT_PROBE_SLOW_RESPONSE_MS
+      ) {
+        fixedStep = Math.min(CONTEXT_PROBE_FIXED_STEP_TOKENS, probed)
+      }
+      target = probed + (fixedStep > 0 ? fixedStep : probed)
       continue
     }
     // 被拒：报错里给出了上限就直接采用
@@ -883,6 +900,7 @@ export interface CapabilityBadge {
 // 上下文搜索各阶段的名称（i18n 键）
 export const CONTEXT_STAGE_LABELS: Record<ContextTraceStage, string> = {
   doubling: 'Doubling',
+  fixed: 'Fixed step',
   binary: 'Binary search',
   confirm: 'Confirm',
 }

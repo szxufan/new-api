@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
@@ -18,53 +20,104 @@ func TestDoRequestCapturesXServedByModel(t *testing.T) {
 	service.InitHttpClient()
 
 	tests := []struct {
-		name          string
-		header        string
-		originModel   string
-		upstreamModel string
-		wantServedBy  string
+		name           string
+		header         string
+		originModel    string
+		upstreamModel  string
+		isModelMapped  bool
+		enableHeader   bool
+		wantServedBy   string
+		wantRespHeader string
 	}{
 		{
-			name:          "records different model",
-			header:        "gpt-4o-2024-11-20",
-			originModel:   "gpt-4o",
-			upstreamModel: "gpt-4o",
-			wantServedBy:  "gpt-4o-2024-11-20",
+			name:           "records different model but does not expose upstream header without mapping",
+			header:         "gpt-4o-2024-11-20",
+			originModel:    "gpt-4o",
+			upstreamModel:  "gpt-4o",
+			isModelMapped:  false,
+			enableHeader:   true,
+			wantServedBy:   "gpt-4o-2024-11-20",
+			wantRespHeader: "",
 		},
 		{
-			name:          "ignores same as request model",
-			header:        "gpt-4o",
-			originModel:   "gpt-4o",
-			upstreamModel: "gpt-4o",
-			wantServedBy:  "",
+			name:           "does not return header when token setting disabled",
+			header:         "gpt-4o-2024-11-20",
+			originModel:    "gpt-4o",
+			upstreamModel:  "gpt-4o",
+			isModelMapped:  true,
+			enableHeader:   false,
+			wantServedBy:   "gpt-4o-2024-11-20",
+			wantRespHeader: "",
 		},
 		{
-			name:          "ignores mapped upstream model",
-			header:        "gpt-4o-2024-08-06",
-			originModel:   "gpt-4o",
-			upstreamModel: "gpt-4o-2024-08-06",
-			wantServedBy:  "",
+			name:           "ignores same as request model",
+			header:         "gpt-4o",
+			originModel:    "gpt-4o",
+			upstreamModel:  "gpt-4o",
+			isModelMapped:  false,
+			enableHeader:   true,
+			wantServedBy:   "",
+			wantRespHeader: "",
 		},
 		{
-			name:          "records model different from mapped upstream model",
-			header:        "gpt-4o-2024-11-20",
-			originModel:   "gpt-4o",
-			upstreamModel: "gpt-4o-2024-08-06",
-			wantServedBy:  "gpt-4o-2024-11-20",
+			name:           "returns mapped model when header equals mapped model",
+			header:         "gpt-4o-2024-08-06",
+			originModel:    "gpt-4o",
+			upstreamModel:  "gpt-4o-2024-08-06",
+			isModelMapped:  true,
+			enableHeader:   true,
+			wantServedBy:   "",
+			wantRespHeader: "gpt-4o-2024-08-06",
 		},
 		{
-			name:          "trims whitespace",
-			header:        "  gpt-4o-2024-11-20  ",
-			originModel:   "gpt-4o",
-			upstreamModel: "gpt-4o",
-			wantServedBy:  "gpt-4o-2024-11-20",
+			name:           "returns mapped model instead of upstream served header",
+			header:         "gpt-4o-2024-11-20",
+			originModel:    "gpt-4o",
+			upstreamModel:  "gpt-4o-2024-08-06",
+			isModelMapped:  true,
+			enableHeader:   true,
+			wantServedBy:   "gpt-4o-2024-11-20",
+			wantRespHeader: "gpt-4o-2024-08-06",
 		},
 		{
-			name:          "no header",
-			header:        "",
-			originModel:   "gpt-4o",
-			upstreamModel: "gpt-4o",
-			wantServedBy:  "",
+			name:           "upstream header equal request model still returns mapped model",
+			header:         "gpt-4o",
+			originModel:    "gpt-4o",
+			upstreamModel:  "gpt-4o-2024-08-06",
+			isModelMapped:  true,
+			enableHeader:   true,
+			wantServedBy:   "",
+			wantRespHeader: "gpt-4o-2024-08-06",
+		},
+		{
+			name:           "no header returns mapped model when enabled",
+			header:         "",
+			originModel:    "gpt-4o",
+			upstreamModel:  "gpt-4o-2024-08-06",
+			isModelMapped:  true,
+			enableHeader:   true,
+			wantServedBy:   "",
+			wantRespHeader: "gpt-4o-2024-08-06",
+		},
+		{
+			name:           "no header and same model returns no header",
+			header:         "",
+			originModel:    "gpt-4o",
+			upstreamModel:  "gpt-4o",
+			isModelMapped:  false,
+			enableHeader:   true,
+			wantServedBy:   "",
+			wantRespHeader: "",
+		},
+		{
+			name:           "trims whitespace",
+			header:         "  gpt-4o-2024-11-20  ",
+			originModel:    "gpt-4o",
+			upstreamModel:  "gpt-4o",
+			isModelMapped:  false,
+			enableHeader:   true,
+			wantServedBy:   "gpt-4o-2024-11-20",
+			wantRespHeader: "",
 		},
 	}
 
@@ -80,10 +133,13 @@ func TestDoRequestCapturesXServedByModel(t *testing.T) {
 
 			ginContext, _ := gin.CreateTestContext(httptest.NewRecorder())
 			ginContext.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader("{}"))
+			common.SetContextKey(ginContext, constant.ContextKeyTokenReturnXServedBy, tt.enableHeader)
 			info := &relaycommon.RelayInfo{
 				OriginModelName: tt.originModel,
+				ClientModelName: tt.originModel,
 				ChannelMeta: &relaycommon.ChannelMeta{
 					UpstreamModelName: tt.upstreamModel,
+					IsModelMapped:     tt.isModelMapped,
 				},
 			}
 			req, err := http.NewRequest(http.MethodPost, server.URL, strings.NewReader("{}"))
@@ -94,6 +150,7 @@ func TestDoRequestCapturesXServedByModel(t *testing.T) {
 			defer resp.Body.Close()
 
 			require.Equal(t, tt.wantServedBy, info.ServedByModel)
+			require.Equal(t, tt.wantRespHeader, ginContext.Writer.Header().Get(common.UpstreamServedByHeader))
 		})
 	}
 }

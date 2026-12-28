@@ -53,6 +53,8 @@ type FakeUpstreamOptions = {
   usageTokens?: boolean
   // 超过该字符数时返回「请求体过大」
   bodyTooLargeAbove?: number
+  // 按本次 token 数模拟请求耗时（毫秒）
+  durationFor?: (tokens: number) => number
 }
 
 function createFakeUpstream(options: FakeUpstreamOptions) {
@@ -64,7 +66,7 @@ function createFakeUpstream(options: FakeUpstreamOptions) {
     const step: ChannelCapabilityContextStep = {
       accepted: false,
       prompt_chars: promptChars,
-      duration_ms: 10,
+      duration_ms: options.durationFor ? options.durationFor(tokens) : 10,
     }
     if (options.bodyTooLargeAbove && promptChars > options.bodyTooLargeAbove) {
       return {
@@ -148,6 +150,74 @@ describe('searchContextLimit', () => {
       else expect(entry.tokens).toBeGreaterThan(200000)
     }
     expect(upstream.requested.length).toBe(result.trace.length)
+  })
+
+  it('switches from doubling to a fixed step after a slow response', async () => {
+    // 每个 token 约 0.25ms：131K 需要约 32.8 秒（达到慢响应阈值），之后不再倍增
+    const upstream = createFakeUpstream({
+      limit: 300000,
+      durationFor: (tokens) => Math.round(tokens / 4),
+    })
+    const result = await searchContextLimit(upstream.request)
+    expect(result.value).toBe(300000)
+    expect(result.status).toBe('done')
+
+    const targetsOf = (stage: string) =>
+      result.trace
+        .filter((entry) => entry.stage === stage)
+        .map((entry) => entry.target)
+    // 倍增到 131K（耗时超过 30 秒）为止，下一档不再跳到 256K
+    expect(targetsOf('doubling')).toEqual([16384, 32768, 65536, 131072])
+    // 之后按固定步长 +32,768 增长到被拒（327K > 30 万）
+    expect(targetsOf('fixed')).toEqual([
+      163840, 196608, 229376, 262144, 294912, 327680,
+    ])
+    // 二分阶段在最后接受值（294,912）与首个拒绝值之间收敛
+    expect(targetsOf('binary').length).toBeGreaterThan(0)
+    expect(result.trace.at(-1)?.accepted).toBe(true)
+  })
+
+  it('caps the fixed step at the verified target when switching early', async () => {
+    // 首个 16K 请求就超过 30 秒：步长取固定步长与已验证值中较小者（16K），而不是一步跳到 48K
+    const upstream = createFakeUpstream({
+      limit: 100000,
+      durationFor: (tokens) => tokens * 3,
+    })
+    const result = await searchContextLimit(upstream.request)
+    expect(result.value).toBe(100000)
+    const targetsOf = (stage: string) =>
+      result.trace
+        .filter((entry) => entry.stage === stage)
+        .map((entry) => entry.target)
+    expect(targetsOf('doubling')).toEqual([16384])
+    expect(targetsOf('fixed')).toEqual([
+      32768, 49152, 65536, 81920, 98304, 114688,
+    ])
+  })
+
+  it('keeps doubling while responses stay below the slow threshold', async () => {
+    // 恰好 29,999ms 不切换：继续倍增到 256K 被拒
+    const below = createFakeUpstream({
+      limit: 200000,
+      durationFor: (tokens) => (tokens >= 131072 ? 29999 : 1000),
+    })
+    const belowResult = await searchContextLimit(below.request)
+    expect(belowResult.value).toBe(200000)
+    expect(belowResult.trace.some((entry) => entry.stage === 'fixed')).toBe(
+      false
+    )
+
+    // 恰好 30,000ms 切换为固定步长
+    const at = createFakeUpstream({
+      limit: 200000,
+      durationFor: (tokens) => (tokens >= 131072 ? 30000 : 1000),
+    })
+    const atResult = await searchContextLimit(at.request)
+    expect(atResult.value).toBe(200000)
+    const fixed = atResult.trace
+      .filter((entry) => entry.stage === 'fixed')
+      .map((entry) => entry.target)
+    expect(fixed.slice(0, 3)).toEqual([163840, 196608, 229376])
   })
 
   it('adopts the limit reported in the error message', async () => {

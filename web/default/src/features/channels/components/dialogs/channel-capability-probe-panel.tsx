@@ -116,7 +116,7 @@ function ProbeItemsSection({
         <p className='text-muted-foreground text-xs'>
           {selectedItems.includes('context')
             ? t(
-                'Context probing doubles the prompt from 16K up to 1M tokens, so each model receives roughly 250K–900K input tokens. Other items send only tiny requests.'
+                'Context probing doubles the prompt from 16K up to 1M tokens, switching to a fixed step of 32K tokens once a response takes over 30 seconds, so each model usually receives 250K–900K input tokens (slow models may receive more). Other items send only tiny requests.'
               )
             : t(
                 'Upstream metadata that already states a limit is adopted directly, and the corresponding search is skipped.'
@@ -166,7 +166,7 @@ function ProbeConfirmDialog({
             {items.includes('context') && (
               <p>
                 {t(
-                  'Context probing sends large prompts (up to about 900K input tokens per model). Each request may take up to 90 seconds.'
+                  'Context probing sends large prompts; slow models may receive well over 900K input tokens. Each request may take up to 90 seconds.'
                 )}
               </p>
             )}

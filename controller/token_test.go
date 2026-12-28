@@ -633,6 +633,54 @@ func TestUpdateTokenMasksKeyInResponse(t *testing.T) {
 	}
 }
 
+func TestTokenReturnXServedByPersisted(t *testing.T) {
+	db := setupTokenControllerTestDB(t)
+
+	body := map[string]any{
+		"name":                 "served-by-token",
+		"expired_time":         -1,
+		"remain_quota":         100,
+		"unlimited_quota":      true,
+		"model_limits_enabled": false,
+		"model_limits":         "",
+		"group":                "default",
+		"return_x_served_by":   true,
+	}
+
+	ctx, recorder := newAuthenticatedContext(t, http.MethodPost, "/api/token/", body, 1)
+	AddToken(ctx)
+	response := decodeAPIResponse(t, recorder)
+	if !response.Success {
+		t.Fatalf("expected create success response, got message: %s", response.Message)
+	}
+
+	var token model.Token
+	if err := db.Where("name = ?", "served-by-token").First(&token).Error; err != nil {
+		t.Fatalf("failed to load created token: %v", err)
+	}
+	if !token.ReturnXServedBy {
+		t.Fatalf("expected return_x_served_by to be persisted as true")
+	}
+
+	body["id"] = token.Id
+	body["name"] = "served-by-token-updated"
+	body["return_x_served_by"] = false
+	ctx2, recorder2 := newAuthenticatedContext(t, http.MethodPut, "/api/token/", body, 1)
+	UpdateToken(ctx2)
+	response2 := decodeAPIResponse(t, recorder2)
+	if !response2.Success {
+		t.Fatalf("expected update success response, got message: %s", response2.Message)
+	}
+
+	var updated model.Token
+	if err := db.First(&updated, token.Id).Error; err != nil {
+		t.Fatalf("failed to reload updated token: %v", err)
+	}
+	if updated.ReturnXServedBy {
+		t.Fatalf("expected return_x_served_by to be updated to false")
+	}
+}
+
 func TestGetTokenKeyRequiresOwnershipAndReturnsFullKey(t *testing.T) {
 	db := setupTokenControllerTestDB(t)
 	token := seedToken(t, db, 1, "owned-token", "owner1234token5678")

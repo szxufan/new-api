@@ -322,6 +322,10 @@ func runVirtualBranch(
 		outcome.err = types.NewError(err, types.ErrorCodeGenRelayInfoFailed, types.ErrOptionWithSkipRetry())
 		return outcome
 	}
+	if mainInfo != nil {
+		// 记录客户端原始请求模型（虚拟模型名），供 X-Served-By 判断请求模型与实际模型是否不一致
+		branchInfo.ClientModelName = mainInfo.OriginModelName
+	}
 	outcome.info = branchInfo
 
 	outcome.err = TextHelper(branchCtx, branchInfo)

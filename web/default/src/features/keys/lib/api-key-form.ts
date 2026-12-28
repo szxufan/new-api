@@ -38,6 +38,7 @@ export function getApiKeyFormSchema(t: TFunction) {
       group: z.string().optional(),
       cross_group_retry: z.boolean().optional(),
       return_consumed_quota: z.boolean().optional(),
+      return_x_served_by: z.boolean().optional(),
       tokenCount: z.number().min(1).optional(),
     })
     .superRefine((data, ctx) => {
@@ -76,6 +77,7 @@ export const API_KEY_FORM_DEFAULT_VALUES: ApiKeyFormValues = {
   group: DEFAULT_GROUP,
   cross_group_retry: true,
   return_consumed_quota: false,
+  return_x_served_by: false,
   tokenCount: 1,
 }
 
@@ -114,6 +116,7 @@ export function transformFormDataToPayload(
     group: data.group || '',
     cross_group_retry: data.group === 'auto' ? !!data.cross_group_retry : false,
     return_consumed_quota: !!data.return_consumed_quota,
+    return_x_served_by: !!data.return_x_served_by,
   }
 }
 
@@ -140,6 +143,7 @@ export function transformApiKeyToFormDefaults(
     group: apiKey.group || DEFAULT_GROUP,
     cross_group_retry: !!apiKey.cross_group_retry,
     return_consumed_quota: !!apiKey.return_consumed_quota,
+    return_x_served_by: !!apiKey.return_x_served_by,
     tokenCount: 1,
   }
 }

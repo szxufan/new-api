@@ -23,6 +23,8 @@ const (
 	ContextKeyTokenCrossGroupRetry   ContextKey = "token_cross_group_retry"
 	// ContextKeyTokenReturnConsumedQuota 令牌开启"响应返回消耗金额"（非流式响应头/流式最终usage chunk）
 	ContextKeyTokenReturnConsumedQuota ContextKey = "token_return_consumed_quota"
+	// ContextKeyTokenReturnXServedBy 令牌开启"响应返回 X-Served-By"（仅管理员用户的 API 密钥生效）
+	ContextKeyTokenReturnXServedBy ContextKey = "token_return_x_served_by"
 
 	/* channel related keys */
 	ContextKeyChannelId             ContextKey = "channel_id"
@@ -44,9 +46,9 @@ const (
 	ContextKeyChannelModelMapping       ContextKey = "model_mapping"
 	ContextKeyChannelModelParserMapping ContextKey = "model_parser_mapping"
 	ContextKeyChannelStatusCodeMapping  ContextKey = "status_code_mapping"
-	ContextKeyChannelIsMultiKey        ContextKey = "channel_is_multi_key"
-	ContextKeyChannelMultiKeyIndex     ContextKey = "channel_multi_key_index"
-	ContextKeyChannelKey               ContextKey = "channel_key"
+	ContextKeyChannelIsMultiKey         ContextKey = "channel_is_multi_key"
+	ContextKeyChannelMultiKeyIndex      ContextKey = "channel_multi_key_index"
+	ContextKeyChannelKey                ContextKey = "channel_key"
 
 	// ContextKeyFallbackFromChannelId 记录触发后备的原始渠道 ID（当请求通过后备渠道转发时）
 	ContextKeyFallbackFromChannelId ContextKey = "fallback_from_channel_id"
