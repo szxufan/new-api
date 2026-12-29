@@ -131,7 +131,7 @@ func VideoProxy(c *gin.Context) {
 
 	fetchSetting := system_setting.GetFetchSetting()
 	if err := common.ValidateURLWithFetchSetting(videoURL, fetchSetting.EnableSSRFProtection, fetchSetting.AllowPrivateIp, fetchSetting.DomainFilterMode, fetchSetting.IpFilterMode, fetchSetting.DomainList, fetchSetting.IpList, fetchSetting.AllowedPorts, fetchSetting.ApplyIPFilterForDomain); err != nil {
-		logger.LogError(c.Request.Context(), fmt.Sprintf("Video URL blocked for task %s: %v", taskID, err))
+		logger.LogError(c.Request.Context(), fmt.Sprintf("Video URL blocked for task %s: url=%s err=%v allowed_ports=%v allow_private_ip=%v apply_ip_filter_for_domain=%v", taskID, common.MaskSensitiveInfo(videoURL), err, fetchSetting.AllowedPorts, fetchSetting.AllowPrivateIp, fetchSetting.ApplyIPFilterForDomain))
 		videoProxyError(c, http.StatusForbidden, "server_error", fmt.Sprintf("request blocked: %v", err))
 		return
 	}

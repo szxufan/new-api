@@ -21,10 +21,32 @@
 
 `VideoProxy`（`controller/video_proxy.go`）在回源下载视频前调用 `common.ValidateURLWithFetchSetting` 做 SSRF 校验，其中 `SSRFProtection.isAllowedPort` 按端口白名单判定，于是 `:8000` 的视频源地址被拦成 403。
 
+## 报错信息检查
+
+以 `http://comfyui02.mylinkpi.cn:8000/output?...` 为例，该地址同时违反两项策略：端口 `8000` 不在白名单、域名解析到内网 `192.168.65.4`（默认 `allow_private_ip=false`、`apply_ip_filter_for_domain=true`）。
+
+原实现只返回第一个失败原因（先检查端口，端口未放行时不会继续检查 IP），且日志只有 task ID 与错误文本，排查时容易误以为「加了端口就够」或「报了端口但其实是私网 IP」：
+
+- 报错信息缺少当前生效配置（允许端口列表、`allow_private_ip` 状态）；
+- 同时违规时只显示第一项，需要反复改配置才能看到全部原因；
+- `VideoProxy` 拦截日志未记录被拦截的 URL 与当前 SSRF 配置。
+
+修复后：
+
+- `ValidateURL` 聚合全部违规项并附带上下文，例如：
+  `port 8000 is not allowed (allowed ports: 80,443,8080,8443); private IP address not allowed: comfyui02.mylinkpi.cn resolves to 192.168.65.4 (allow_private_ip is false)`
+- 端口放行但私网 IP 被拒时，只返回私网错误（`private IP address not allowed: ... (allow_private_ip is false)`）。
+- `VideoProxy` 拦截日志记录脱敏后的 URL（`common.MaskSensitiveInfo`，`token` 等敏感 query 参数打码）与当前 SSRF 配置（`allowed_ports`、`allow_private_ip`、`apply_ip_filter_for_domain`）。
+
 ## 修复内容
 
 ### 后端
 
+- `common/ssrf_protection.go`
+  - `SSRFProtection` 新增 `AllowedPortSpecs []string` 保存原始端口配置，用于错误提示（保留 `8000-9000` 这类范围写法，避免展开后冗长）。
+  - `ValidateURL` 改为收集全部违规项后一次返回（`joinViolations`），端口错误附带 `(allowed ports: ...)`，私网 IP 错误附带 `(allow_private_ip is false)`；IP 分支与域名分支的私网判定统一为 `isPrivateIP(ip) && !AllowPrivateIp`。
+- `controller/video_proxy.go`
+  - SSRF 拦截日志补充脱敏 URL 与当前 SSRF 配置，便于直接定位。
 - `setting/config/config.go`
   - `updateConfigFromMap` 的切片与结构体分支：均先反序列化到临时值，解析成功才写回，失败时不覆盖原值（避免混合非法 JSON 部分覆盖原配置）。
   - 目标为字符串切片且 `json.Unmarshal` 失败时，使用 `parseStringSliceLoose` 宽松解析（兼容数字/布尔标量数组并转为字符串，数字按原值输出，不产生科学计数法）；对象、数组、`null` 等非标量元素仍拒绝并保留原值。
@@ -61,6 +83,7 @@
 
 ## 测试
 
+- 后端 `common/ssrf_protection_test.go`：`TestValidateURLWithFetchSetting_AllowedPorts`（默认端口拒绝、显式端口/范围放行、空列表放行、非法端口配置、端口与私网 IP 同时违规时聚合报告、端口放行后仅报私网 IP、允许私网后通过）。
 - 后端 `setting/config/config_test.go`：`TestUpdateConfigFromMap_StringSliceAcceptsNumericArray`、`TestUpdateConfigFromMap_StringSliceAcceptsStringArray`、`TestUpdateConfigFromMap_StringSliceKeepsValueOnUnsupportedElements`、`TestUpdateConfigFromMap_StringSliceKeepsValueOnMixedInvalidArray`、`TestUpdateConfigFromMap_StringSliceEmptyArray`、`TestUpdateConfigFromMap_StructKeepsValueOnPartialInvalid`、`TestUpdateConfigFromMap_StructValidJSONUpdates`、`TestParseStringSliceLoose`。
 - 后端 `controller/option_test.go`：`TestNormalizeOptionValue`。
 - 前端 `web/default/src/features/system-settings/request-limits/ssrf-section.test.ts`：`parsePorts` 输出字符串数组、保留端口范围、过滤非法项与超范围端口、空输入。

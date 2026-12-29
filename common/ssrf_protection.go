@@ -1,6 +1,7 @@
 package common
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -16,6 +17,7 @@ type SSRFProtection struct {
 	IpFilterMode           bool     // true: 白名单, false: 黑名单
 	IpList                 []string // CIDR or single IP
 	AllowedPorts           []int    // 允许的端口范围
+	AllowedPortSpecs       []string // 原始端口配置（如 80, 443, 8000-9000），仅用于错误提示
 	ApplyIPFilterForDomain bool     // 对域名启用IP过滤
 }
 
@@ -248,7 +250,38 @@ func (p *SSRFProtection) IsIPAccessAllowed(ip net.IP) bool {
 	return !listed
 }
 
+// allowedPortsDescription 返回用于错误提示的允许端口配置（保留原始范围写法）。
+func (p *SSRFProtection) allowedPortsDescription() string {
+	specs := make([]string, 0, len(p.AllowedPortSpecs))
+	for _, spec := range p.AllowedPortSpecs {
+		spec = strings.TrimSpace(spec)
+		if spec != "" {
+			specs = append(specs, spec)
+		}
+	}
+	if len(specs) > 0 {
+		return strings.Join(specs, ",")
+	}
+	if len(p.AllowedPorts) == 0 {
+		return "all"
+	}
+	ports := make([]string, 0, len(p.AllowedPorts))
+	for _, port := range p.AllowedPorts {
+		ports = append(ports, strconv.Itoa(port))
+	}
+	return strings.Join(ports, ",")
+}
+
+func joinViolations(violations []string) error {
+	if len(violations) == 0 {
+		return nil
+	}
+	return errors.New(strings.Join(violations, "; "))
+}
+
 // ValidateURL 验证URL是否安全
+// 同时收集全部违规项（如端口不在白名单且解析到私网 IP），避免只报告第一个原因
+// 导致管理员需要反复调整配置才能看到完整问题。
 func (p *SSRFProtection) ValidateURL(urlStr string) error {
 	// 解析URL
 	u, err := url.Parse(urlStr)
@@ -279,54 +312,59 @@ func (p *SSRFProtection) ValidateURL(urlStr string) error {
 		return fmt.Errorf("invalid port: %s", portStr)
 	}
 
+	var violations []string
 	if !p.isAllowedPort(port) {
-		return fmt.Errorf("port %d is not allowed", port)
+		violations = append(violations, fmt.Sprintf("port %d is not allowed (allowed ports: %s)", port, p.allowedPortsDescription()))
 	}
 
 	// 如果 host 是 IP，则跳过域名检查
 	if ip := net.ParseIP(host); ip != nil {
 		if !p.IsIPAccessAllowed(ip) {
-			if isPrivateIP(ip) {
-				return fmt.Errorf("private IP address not allowed: %s", ip.String())
+			if isPrivateIP(ip) && !p.AllowPrivateIp {
+				violations = append(violations, fmt.Sprintf("private IP address not allowed: %s (allow_private_ip is false)", ip.String()))
+			} else if p.IpFilterMode {
+				violations = append(violations, fmt.Sprintf("ip not in whitelist: %s", ip.String()))
+			} else {
+				violations = append(violations, fmt.Sprintf("ip in blacklist: %s", ip.String()))
 			}
-			if p.IpFilterMode {
-				return fmt.Errorf("ip not in whitelist: %s", ip.String())
-			}
-			return fmt.Errorf("ip in blacklist: %s", ip.String())
 		}
-		return nil
+		return joinViolations(violations)
 	}
 
 	// 先进行域名过滤
 	if !p.isDomainAllowed(host) {
 		if p.DomainFilterMode {
-			return fmt.Errorf("domain not in whitelist: %s", host)
+			violations = append(violations, fmt.Sprintf("domain not in whitelist: %s", host))
+		} else {
+			violations = append(violations, fmt.Sprintf("domain in blacklist: %s", host))
 		}
-		return fmt.Errorf("domain in blacklist: %s", host)
+		return joinViolations(violations)
 	}
 
 	// 若未启用对域名应用IP过滤，则到此通过
 	if !p.ApplyIPFilterForDomain {
-		return nil
+		return joinViolations(violations)
 	}
 
 	// 解析域名对应IP并检查
 	ips, err := net.LookupIP(host)
 	if err != nil {
-		return fmt.Errorf("DNS resolution failed for %s: %v", host, err)
+		violations = append(violations, fmt.Sprintf("DNS resolution failed for %s: %v", host, err))
+		return joinViolations(violations)
 	}
 	for _, ip := range ips {
 		if !p.IsIPAccessAllowed(ip) {
 			if isPrivateIP(ip) && !p.AllowPrivateIp {
-				return fmt.Errorf("private IP address not allowed: %s resolves to %s", host, ip.String())
+				violations = append(violations, fmt.Sprintf("private IP address not allowed: %s resolves to %s (allow_private_ip is false)", host, ip.String()))
+			} else if p.IpFilterMode {
+				violations = append(violations, fmt.Sprintf("ip not in whitelist: %s resolves to %s", host, ip.String()))
+			} else {
+				violations = append(violations, fmt.Sprintf("ip in blacklist: %s resolves to %s", host, ip.String()))
 			}
-			if p.IpFilterMode {
-				return fmt.Errorf("ip not in whitelist: %s resolves to %s", host, ip.String())
-			}
-			return fmt.Errorf("ip in blacklist: %s resolves to %s", host, ip.String())
+			break
 		}
 	}
-	return nil
+	return joinViolations(violations)
 }
 
 // ValidateURLWithFetchSetting 使用FetchSetting配置验证URL
@@ -349,6 +387,7 @@ func ValidateURLWithFetchSetting(urlStr string, enableSSRFProtection, allowPriva
 		IpFilterMode:           ipFilterMode,
 		IpList:                 ipList,
 		AllowedPorts:           allowedPortInts,
+		AllowedPortSpecs:       allowedPorts,
 		ApplyIPFilterForDomain: applyIPFilterForDomain,
 	}
 	return protection.ValidateURL(urlStr)
