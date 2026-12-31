@@ -235,10 +235,10 @@ export function VideoDebugTab() {
   }
 
   return (
-    <div className='grid flex-1 grid-cols-1 gap-4 lg:grid-cols-2'>
-      <div className='min-h-0'>
-        {/* 与图片 Tab 一致：表单超出视口高度时内部滚动（Main 布局 overflow-hidden） */}
-        <ScrollArea className='max-h-[calc(100vh-220px)] pr-3'>
+    <div className='grid shrink-0 gap-4 lg:min-h-0 lg:flex-1 lg:grid-cols-2 lg:grid-rows-[minmax(0,1fr)]'>
+      <div className='min-h-0 lg:flex lg:flex-col'>
+        {/* 与图片 Tab 一致：内容超出可用高度时内部滚动（Main 布局 overflow-hidden） */}
+        <ScrollArea className='h-full min-h-0 pr-3'>
           <VideoDebugForm
             state={state}
             models={models}
@@ -251,13 +251,15 @@ export function VideoDebugTab() {
           />
         </ScrollArea>
       </div>
-      <div className='min-h-0'>
-        <VideoResult
-          result={result}
-          error={error}
-          onDownload={handleDownload}
-          onDownloadLastFrame={handleDownloadLastFrame}
-        />
+      <div className='min-h-0 lg:flex lg:flex-col'>
+        <ScrollArea className='h-full min-h-0 pr-3'>
+          <VideoResult
+            result={result}
+            error={error}
+            onDownload={handleDownload}
+            onDownloadLastFrame={handleDownloadLastFrame}
+          />
+        </ScrollArea>
       </div>
     </div>
   )

@@ -260,8 +260,8 @@ export function AudioDebugPage() {
   }
 
   return (
-    <div className='mx-auto flex size-full max-w-6xl flex-col gap-4 p-4'>
-      <div className='flex flex-wrap items-center justify-between gap-2'>
+    <div className='mx-auto flex size-full min-h-0 max-w-6xl flex-col gap-4 overflow-y-auto p-4'>
+      <div className='flex shrink-0 flex-wrap items-center justify-between gap-2'>
         <h1 className='text-xl font-semibold'>{t('Audio Debug')}</h1>
         <Tabs value={pageTab} onValueChange={handleTabChange}>
           <TabsList>
@@ -271,17 +271,17 @@ export function AudioDebugPage() {
         </Tabs>
       </div>
 
-      <p className='text-muted-foreground text-sm'>
+      <p className='text-muted-foreground shrink-0 text-sm'>
         {t('Test text-to-speech and speech recognition endpoints.')}
       </p>
 
-      <div className='grid flex-1 grid-cols-1 gap-4 lg:grid-cols-2'>
+      <div className='grid shrink-0 gap-4 lg:min-h-0 lg:flex-1 lg:grid-cols-2 lg:grid-rows-[minmax(0,1fr)]'>
         <Card className='min-h-0'>
-          <CardHeader>
+          <CardHeader className='shrink-0'>
             <CardTitle>{t('Request')}</CardTitle>
           </CardHeader>
-          <CardContent>
-            <ScrollArea className='max-h-[calc(100vh-220px)] pr-3'>
+          <CardContent className='lg:min-h-0 lg:flex-1'>
+            <ScrollArea className='h-full pr-3'>
               {pageTab === 'tts' ? (
                 <TTSDebugForm
                   state={ttsFormState}
@@ -310,11 +310,11 @@ export function AudioDebugPage() {
         </Card>
 
         <Card className='min-h-0'>
-          <CardHeader>
+          <CardHeader className='shrink-0'>
             <CardTitle>{t('Result')}</CardTitle>
           </CardHeader>
-          <CardContent>
-            <ScrollArea className='max-h-[calc(100vh-220px)] pr-3'>
+          <CardContent className='lg:min-h-0 lg:flex-1'>
+            <ScrollArea className='h-full pr-3'>
               {pageTab === 'tts' ? (
                 <TTSResult
                   result={ttsResult}

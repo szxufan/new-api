@@ -26,7 +26,6 @@ import { editImage, generateImage, getUserGroups, getUserModels } from './api'
 import { ImageDebugForm } from './components/image-debug-form'
 import { ImageResult } from './components/image-result'
 import { VideoDebugTab } from './components/video-debug-tab'
-import { getImageSrc } from './lib/image-utils'
 import {
   DEFAULT_GROUP,
   DEFAULT_MODE,
@@ -36,13 +35,10 @@ import {
   DEFAULT_SIZE,
   DEFAULT_STYLE,
 } from './constants'
+import { getImageSrc } from './lib/image-utils'
 import { buildEditFormData, buildImagePayload } from './lib/payload'
 import { getModeEndpoints, resolveSelection } from './lib/selection'
-import type {
-  ImageData,
-  ImageDebugFormState,
-  ImageMode,
-} from './types'
+import type { ImageData, ImageDebugFormState, ImageMode } from './types'
 
 function createDefaultState(): ImageDebugFormState {
   return {
@@ -81,9 +77,12 @@ export function ImageDebugPage() {
     queryFn: () => getUserGroups(endpoints),
   })
 
-  const handleStateChange = useCallback((patch: Partial<ImageDebugFormState>) => {
-    setState((prev) => ({ ...prev, ...patch }))
-  }, [])
+  const handleStateChange = useCallback(
+    (patch: Partial<ImageDebugFormState>) => {
+      setState((prev) => ({ ...prev, ...patch }))
+    },
+    []
+  )
 
   // 过滤结果变化后，当前选中值可能失效：自动修正到第一个有效选项
   useEffect(() => {
@@ -152,8 +151,8 @@ export function ImageDebugPage() {
   }
 
   return (
-    <div className='mx-auto flex size-full max-w-6xl flex-col gap-4 p-4'>
-      <div className='flex flex-wrap items-center justify-between gap-2'>
+    <div className='mx-auto flex size-full min-h-0 max-w-6xl flex-col gap-4 overflow-y-auto p-4'>
+      <div className='flex shrink-0 flex-wrap items-center justify-between gap-2'>
         <h1 className='text-xl font-semibold'>{t('Image Debug')}</h1>
         <Tabs
           value={pageTab}
@@ -168,23 +167,25 @@ export function ImageDebugPage() {
 
       {pageTab === 'video' ? (
         <>
-          <p className='text-muted-foreground text-sm'>
-            {t('Test video generation endpoints (async task, poll for result).')}
+          <p className='text-muted-foreground shrink-0 text-sm'>
+            {t(
+              'Test video generation endpoints (async task, poll for result).'
+            )}
           </p>
           <VideoDebugTab />
         </>
       ) : (
         <>
-          <p className='text-muted-foreground text-sm'>
+          <p className='text-muted-foreground shrink-0 text-sm'>
             {t('Test text-to-image and image-to-image endpoints.')}
           </p>
-          <div className='grid flex-1 grid-cols-1 gap-4 lg:grid-cols-2'>
+          <div className='grid shrink-0 gap-4 lg:min-h-0 lg:flex-1 lg:grid-cols-2 lg:grid-rows-[minmax(0,1fr)]'>
             <Card className='min-h-0'>
-              <CardHeader>
+              <CardHeader className='shrink-0'>
                 <CardTitle>{t('Request')}</CardTitle>
               </CardHeader>
-              <CardContent>
-                <ScrollArea className='max-h-[calc(100vh-220px)] pr-3'>
+              <CardContent className='lg:min-h-0 lg:flex-1'>
+                <ScrollArea className='h-full pr-3'>
                   <ImageDebugForm
                     state={state}
                     models={models}
@@ -201,11 +202,11 @@ export function ImageDebugPage() {
             </Card>
 
             <Card className='min-h-0'>
-              <CardHeader>
+              <CardHeader className='shrink-0'>
                 <CardTitle>{t('Result')}</CardTitle>
               </CardHeader>
-              <CardContent>
-                <ScrollArea className='max-h-[calc(100vh-220px)] pr-3'>
+              <CardContent className='lg:min-h-0 lg:flex-1'>
+                <ScrollArea className='h-full pr-3'>
                   <ImageResult
                     images={images}
                     isLoading={isSubmitting}
